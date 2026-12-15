@@ -340,3 +340,29 @@ func TestRenewSameKey(t *testing.T) {
 		t.Fatalf("everything is due within 400 days: %v %v", done, err)
 	}
 }
+
+// The control API port travels in every netmap, so devices follow a move;
+// the default is left out (old agents and bundles stay as they were).
+func TestControlPort(t *testing.T) {
+	s, _ := initState(t)
+	m, err := s.NetMapFor("control")
+	if err != nil || m.ControlPort != 0 || s.APIPort() != DefaultControlPort {
+		t.Fatalf("default: netmap port %d, api %d, %v", m.ControlPort, s.APIPort(), err)
+	}
+	if err := s.SetControlPort(70000); err == nil {
+		t.Fatal("out-of-range port accepted")
+	}
+	if err := s.SetControlPort(7443); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(s.dir, s.ssl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s2.NetMapFor("control"); m.ControlPort != 7443 || s2.APIPort() != 7443 {
+		t.Fatalf("after move: netmap port %d, api %d", m.ControlPort, s2.APIPort())
+	}
+	if err := s2.SetControlPort(DefaultControlPort); err != nil || s2.ControlPort != 0 {
+		t.Fatalf("back to default: %d %v", s2.ControlPort, err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -71,11 +72,17 @@ func (t Tool) DecryptKey(in, out, passFile string) error {
 // Default returns the tool for a pqmesh install prefix (PQMESH_OPENSSL
 // overrides it). PQMESH_CA_PASS_FILE names the CA key's passphrase file.
 func Default() Tool {
-	p := os.Getenv("PQMESH_OPENSSL")
+	p, bin := os.Getenv("PQMESH_OPENSSL"), "openssl"
+	if runtime.GOOS == "windows" {
+		bin = "openssl.exe"
+		if p == "" {
+			p = `C:\pqmesh\openssl`
+		}
+	}
 	if p == "" {
 		p = "/opt/pqmesh/openssl"
 	}
-	return Tool{Bin: filepath.Join(p, "bin", "openssl"), Conf: filepath.Join(p, "ssl", "openssl.cnf"),
+	return Tool{Bin: filepath.Join(p, "bin", bin), Conf: filepath.Join(p, "ssl", "openssl.cnf"),
 		CAPassFile: os.Getenv("PQMESH_CA_PASS_FILE")}
 }
 

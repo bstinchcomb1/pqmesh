@@ -42,8 +42,11 @@ Every command takes it.
 JSON output, for commands that list or show.
 .SH SETUP AND ENROLMENT
 .TP
-.B init \fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR] [\fB\-\-name\fR control] [\fB\-\-cidr\fR 100.96.0.0/12] [\fB\-\-org\fR \fINAME\fR] [\fB\-\-ike\-port\fR \fIN\fR]
+.B init \fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR] [\fB\-\-name\fR control] [\fB\-\-cidr\fR 100.96.0.0/12] [\fB\-\-org\fR \fINAME\fR] [\fB\-\-ike\-port\fR \fIN\fR] [\fB\-\-control\-port\fR 8080]
 Create the state directory, the ML\-DSA\-87 root CA and the control node.
+.B \-\-control\-port
+is the TCP port of the control API (on the control node's overlay address);
+every netmap names it, so devices follow it.
 The control node's key and netmap are written to
 .IR DIR/self/ ;
 install them as
@@ -224,11 +227,21 @@ Turn SSO off; inside the mesh the web UI is again open to devices owned by
 members of group:admins.
 .SH SERVING
 .TP
-.B serve \fR[\fB\-\-port\fR 8080] [\fB\-\-renew\-before\fR 720h] [\fB\-\-admin\-listen\fR 127.0.0.1:8081] [\fB\-\-web\-ui\fR=false]
+.B serve \fR[\fB\-\-port\fR \fIN\fR] [\fB\-\-renew\-before\fR 720h] [\fB\-\-admin\-listen\fR 127.0.0.1:8081] [\fB\-\-web\-ui\fR=false]
 Serve the control API and the admin web UI on the control node's overlay
 address, and the web UI on
 .B \-\-admin\-listen
 (loopback only) for local users.
+The API port is the one recorded in the state (8080 unless
+.B init \-\-control\-port
+set another);
+.B \-\-port
+moves it and records the move, so devices learn it from their next netmap.
+Devices fetch that netmap from the old port: move it before enrolling devices,
+or give enrolled ones a fresh bundle
+.RB ( netmap )
+or
+.BR "pqmeshd \-\-control\-port" .
 Renews certificates
 .B \-\-renew\-before
 expiry.
@@ -286,6 +299,12 @@ OpenSSL FIPS install prefix (default
 .B PQMESH_CA_PASS_FILE
 File whose first line is the CA key's passphrase, when the key is encrypted
 .RB ( ca-key ).
+.TP
+.B PQMESH_CONTROL_PORT
+(Docker image) control API port, passed to
+.BR "init \-\-control\-port" ,
+.B "serve \-\-port"
+and the control node's own agent.
 .TP
 .B PQMESH_WEB_UI
 .B off

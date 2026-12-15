@@ -38,6 +38,10 @@
 #                        that charon and the agent are alive
 #   PQMESH_ROUTING_TABLE routing table for peer routes (default 220; 0 = main
 #                        table, for kernels/emulators without FIB rule support)
+#   PQMESH_CONTROL_PORT  TCP port of the control API on the control node's
+#                        overlay address (default 8080). Control: where it
+#                        listens (recorded in every netmap, so devices follow);
+#                        node: fallback for bundles that do not name a port
 #   control only: PQMESH_CONTROL_ENDPOINT (public IP[:port]), PQMESH_ORG,
 #                 PQMESH_WEB_UI=off to disable the admin web UI (CLI still works:
 #                 docker exec <ctr> pqmesh-control user|group|device|acl ...)
@@ -93,9 +97,16 @@ start_charon() {
   log "charon did not open its VICI socket"; exit 1
 }
 
+control_port() {
+  [ -z "${PQMESH_CONTROL_PORT:-}" ] && return 0
+  [[ "$PQMESH_CONTROL_PORT" =~ ^[0-9]+$ ]] && [ "$PQMESH_CONTROL_PORT" -ge 1 ] && [ "$PQMESH_CONTROL_PORT" -le 65535 ] \
+    || { log "PQMESH_CONTROL_PORT must be 1-65535"; exit 1; }
+}
+
 agent_args() {
   AGENT_ARGS=(--dir "$1" --vici "$VICI" --interval "${PQMESH_INTERVAL:-10m}"
               --antispoof "${PQMESH_ANTISPOOF:-auto}" --dpd-delay "${PQMESH_DPD_DELAY:-30s}")
+  [ -n "${PQMESH_CONTROL_PORT:-}" ] && AGENT_ARGS+=(--control-port "$PQMESH_CONTROL_PORT")
   # testing only (lab/soak.sh): faster key rotation
   [ -n "${PQMESH_REAUTH_TIME:-}" ] && AGENT_ARGS+=(--reauth-time "$PQMESH_REAUTH_TIME")
   [ -n "${PQMESH_REKEY_TIME:-}" ] && AGENT_ARGS+=(--rekey-time "$PQMESH_REKEY_TIME")
@@ -125,6 +136,7 @@ init_control() {
   if [ ! -f "$CONTROL_STATE/state.json" ]; then
     local args=(--state "$CONTROL_STATE" --name "${PQMESH_NAME:-control}" --cidr "$OVERLAY" --org "${PQMESH_ORG:-pqmesh}")
     [ -n "${PQMESH_CONTROL_ENDPOINT:-}" ] && args+=(--endpoint "$PQMESH_CONTROL_ENDPOINT")
+    [ -n "${PQMESH_CONTROL_PORT:-}" ] && args+=(--control-port "$PQMESH_CONTROL_PORT")
     [ -n "${PQMESH_NATT_PORT:-}" ] && [ "${PQMESH_NATT_PORT}" != 4500 ] && args+=(--ike-port "$PQMESH_NATT_PORT")
     pqmesh-control init "${args[@]}"
   fi
@@ -178,17 +190,19 @@ case "$mode" in
   shell)
     exec bash ;;
   node)
-    need_enrolment; fips_install; render_conf; start_charon
+    control_port; need_enrolment; fips_install; render_conf; start_charon
     agent_args "$DATA"
     pqmeshd up "${AGENT_ARGS[@]}" & AGENT=$!
     audit_loop & AUDITOR=$!
     PIDS=("$CHARON" "$AGENT" "$AUDITOR"); supervise ;;
   control)
-    fips_install; init_control; render_conf; start_charon
+    control_port; fips_install; init_control; render_conf; start_charon
     agent_args "$CONTROL_STATE/self"
     pqmeshd up "${AGENT_ARGS[@]}" & AGENT=$!
     # The API binds to the overlay address, which the agent assigns: retry.
-    ( until pqmesh-control serve --state "$CONTROL_STATE"; do sleep 2; done ) & API=$!
+    serve_args=(--state "$CONTROL_STATE")
+    [ -n "${PQMESH_CONTROL_PORT:-}" ] && serve_args+=(--port "$PQMESH_CONTROL_PORT")
+    ( until pqmesh-control serve "${serve_args[@]}"; do sleep 2; done ) & API=$!
     audit_loop & AUDITOR=$!
     PIDS=("$CHARON" "$AGENT" "$API" "$AUDITOR"); supervise ;;
   *)

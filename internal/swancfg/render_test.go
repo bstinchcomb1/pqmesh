@@ -171,3 +171,35 @@ func TestPortChildren(t *testing.T) {
 		t.Fatalf("swanctl.conf:\n%s", conf)
 	}
 }
+
+// Windows (kernel-wfp): no trap policies, every dialable peer kept up, no
+// drop shunt; a peer nobody can dial is left to dial in.
+func TestNoTrap(t *testing.T) {
+	m := testMap()
+	o := Options{NoTrap: true}
+	b, ctl := m.Peers[0], m.Peers[1]
+	if !KeptUp(m, b, o) || KeptUp(m, ctl, o) {
+		t.Fatal("NoTrap: dialable peers kept up, endpoint-less ones not")
+	}
+	ch := Conn(m, b, o).Sub("children").Sub("mesh")
+	if ch.Str("start_action") != "none" || ch.Str("dpd_action") != "restart" || ch.Str("close_action") != "start" {
+		t.Fatalf("kept-up child: start=%s dpd=%s close=%s", ch.Str("start_action"), ch.Str("dpd_action"), ch.Str("close_action"))
+	}
+	ch = Conn(m, ctl, o).Sub("children").Sub("mesh")
+	if ch.Str("start_action") != "none" || ch.Str("dpd_action") != "clear" || ch.Str("close_action") != "none" {
+		t.Fatalf("dial-in child: start=%s dpd=%s close=%s", ch.Str("start_action"), ch.Str("dpd_action"), ch.Str("close_action"))
+	}
+	b.Routes = nil
+	b.Ports = &netmap.PortRules{To: []string{"tcp/443", "icmp"}}
+	if got := strings.Join(Conn(m, b, o).Sub("children").Keys(), ","); got != "icmp,to-tcp" {
+		t.Fatalf("children %s (no deny shunt expected)", got)
+	}
+	if got := strings.Join(ChildNames(m, b), ","); got != "icmp,to-tcp" {
+		t.Fatalf("ChildNames %s", got)
+	}
+	for _, c := range Conn(m, b, o).Sub("children").Keys() {
+		if Conn(m, b, o).Sub("children").Sub(c).Str("start_action") == "trap" {
+			t.Fatalf("%s has a trap", c)
+		}
+	}
+}

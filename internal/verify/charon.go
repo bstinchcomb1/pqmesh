@@ -57,13 +57,16 @@ func CheckCharon(r *Report, c *vici.Client, o CharonOptions) (libipsec bool) {
 	} else {
 		plugins := st.List("plugins")
 		var forbidden, unknown []string
-		keylog := false
+		keylog, wfp := false, false
 		for _, p := range plugins {
 			if p == "charon" {
 				continue
 			}
 			if p == "kernel-libipsec" {
 				libipsec = true
+			}
+			if p == "kernel-wfp" {
+				wfp = true
 			}
 			bad := false
 			for _, f := range cnsa2.ForbiddenPlugins {
@@ -97,8 +100,11 @@ func CheckCharon(r *Report, c *vici.Client, o CharonOptions) (libipsec bool) {
 			r.add(L, "no-key-export", Pass, "no key-export plugin loaded")
 		}
 		dp := "Linux kernel XFRM (kernel-netlink)"
-		if libipsec {
+		switch {
+		case libipsec:
 			dp = "userspace ESP via libipsec (crypto in the openssl plugin / FIPS provider)"
+		case wfp:
+			dp = "Windows kernel IPsec (kernel-wfp; ESP crypto in Windows CNG, outside the OpenSSL FIPS boundary)"
 		}
 		r.add(L, "data-plane", Info, "%s", dp)
 	}

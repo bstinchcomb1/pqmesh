@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/bstinchcomb1/pqmesh/internal/cnsa2"
@@ -56,7 +57,14 @@ func CheckOpenSSL(r *Report, t ossl.Tool) {
 	dir, _ := t.Run("version", "-m")
 	mdir := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(dir), "MODULESDIR:")), `"`)
 	cnf := filepath.Join(filepath.Dir(t.Conf), "fipsmodule.cnf")
-	if out, err := t.Run("fipsinstall", "-module", filepath.Join(mdir, "fips.so"), "-in", cnf, "-verify"); err != nil {
+	module := "fips.so"
+	switch runtime.GOOS {
+	case "windows":
+		module = "fips.dll"
+	case "darwin":
+		module = "fips.dylib"
+	}
+	if out, err := t.Run("fipsinstall", "-module", filepath.Join(mdir, module), "-in", cnf, "-verify"); err != nil {
 		r.add(L, "fips-selftest", Fail, "fipsinstall -verify failed: %v", err)
 	} else {
 		_ = out
@@ -143,6 +151,10 @@ func CheckCharonProcess(r *Report, pidfile, osslPrefix string) {
 // other routing untouched) or strict rp_filter is accepted.
 func CheckAntiSpoof(r *Report, libipsec bool, overlay string) {
 	const L = "host/network"
+	if runtime.GOOS == "windows" {
+		r.add(L, "plaintext-bypass", Info, "Windows kernel IPsec: the tunnel filters require ESP for overlay traffic; not separately checked on Windows yet")
+		return
+	}
 	if !libipsec {
 		r.add(L, "plaintext-bypass", Info, "kernel XFRM data plane: inbound policies enforce ESP (see live/xfrm)")
 		return
@@ -191,6 +203,10 @@ func CheckAntiSpoof(r *Report, libipsec bool, overlay string) {
 // unreachable/blackhole/prohibit route for the overlay range (Linux).
 func CheckFailClosed(r *Report, overlay string) {
 	const L = "host/network"
+	if runtime.GOOS == "windows" {
+		checkFailClosedWindows(r, overlay)
+		return
+	}
 	out, err := exec.Command("ip", "-4", "route", "show", "table", "main").Output()
 	if err != nil {
 		r.add(L, "overlay-fail-closed", Info, "cannot read routes (non-Linux?): %v", err)
@@ -204,4 +220,31 @@ func CheckFailClosed(r *Report, overlay string) {
 		}
 	}
 	r.add(L, "overlay-fail-closed", Fail, "no unreachable route for %s in the main table: traffic to an overlay address without a tunnel would leak via the default route", overlay)
+}
+
+// On Windows the overlay range is routed to pqmesh's loopback adapter, which
+// delivers nothing: traffic to an overlay address with no tunnel is dropped
+// there instead of following the default route.
+func checkFailClosedWindows(r *Report, overlay string) {
+	const L = "host/network"
+	if !regexp.MustCompile(`^[0-9a-fA-F.:/]+$`).MatchString(overlay) {
+		r.add(L, "overlay-fail-closed", Fail, "bad overlay prefix %q", overlay)
+		return
+	}
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		fmt.Sprintf(`Get-NetRoute -DestinationPrefix '%s' -ErrorAction SilentlyContinue | ForEach-Object { $_.InterfaceAlias }`, overlay)).Output()
+	if err != nil {
+		r.add(L, "overlay-fail-closed", Info, "cannot read routes: %v", err)
+		return
+	}
+	aliases := strings.Fields(string(out))
+	only := len(aliases) > 0
+	for _, a := range aliases {
+		only = only && a == "pqmesh" // (the route can be listed once per store)
+	}
+	if only {
+		r.add(L, "overlay-fail-closed", Pass, "%s is routed only to the pqmesh loopback adapter: overlay traffic without a tunnel is dropped, never sent in the clear", overlay)
+		return
+	}
+	r.add(L, "overlay-fail-closed", Fail, "%s routes via %v, want only the pqmesh adapter: traffic to an overlay address without a tunnel could leak", overlay, aliases)
 }

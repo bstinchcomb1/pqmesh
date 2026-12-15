@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -33,7 +34,7 @@ only users in group:admins (directly, or through a mapped IdP group) get in.
 The loopback listener (--admin-listen) stays open to local users without SSO.
 
 --public-url is the address browsers use for the admin UI; the default is
-http://<control overlay IP>:8080. The IdP redirects browsers there, so it must be
+http://<control overlay IP>:<control port, 8080 by default>. The IdP redirects browsers there, so it must be
 reachable from the administrators' devices (inside the mesh).
 
 Shibboleth IdP: register the output of 'sp-metadata', release
@@ -100,7 +101,7 @@ func cmdSSO(c *cli) error {
 			return cfg.PublicURL
 		}
 		if n, ok := st.Nodes[st.Control]; ok {
-			return "http://" + n.OverlayIP.String() + ":8080"
+			return "http://" + netip.AddrPortFrom(n.OverlayIP, uint16(st.APIPort())).String()
 		}
 		return ""
 	}

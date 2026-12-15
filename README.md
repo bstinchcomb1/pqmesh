@@ -78,8 +78,8 @@ command: `pqverify`.
   The Opengear simulator tests this on an emulated 5G link.
 * **Runs on** Linux (amd64, arm64, armv7) via tarball + systemd, or as a Docker image
   (amd64, arm64, arm/v7). That includes **Opengear OM1200/OM2200/CM8100** console
-  servers, even when the appliance's own IPsec holds UDP 500/4500. macOS and Windows are
-  [planned](docs/PLATFORMS.md).
+  servers, even when the appliance's own IPsec holds UDP 500/4500. Windows is
+  [experimental](docs/WINDOWS.md); macOS is [planned](docs/PLATFORMS.md).
 * **Supply chain**: the Go code has zero third-party modules. OpenSSL and strongSwan
   are pinned by commit, can be built offline, and carry a small upstreamable patch
   queue. Releases ship SHA-384 checksums, SBOMs and provenance.

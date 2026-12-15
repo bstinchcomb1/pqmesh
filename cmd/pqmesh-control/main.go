@@ -153,7 +153,7 @@ func args() []string { return os.Args[2:] }
 
 func init() {
 	commands = []*command{
-		{name: "init", args: "--endpoint IP[:port] [--name control] [--cidr 100.96.0.0/12] [--org NAME]",
+		{name: "init", args: "--endpoint IP[:port] [--name control] [--cidr 100.96.0.0/12] [--org NAME] [--control-port 8080]",
 			summary: "Create the state directory, the ML-DSA-87 root CA and the control node.",
 			help: `The control node's key and netmap are written to DIR/self/. Install them as
 /etc/pqmesh/{node.key,netmap.json} on the control host.
@@ -277,7 +277,7 @@ all rules). Nothing changes if any entry is invalid.`,
 		{name: "export", args: "[--file FILE]", summary: "Print the directory (groups, users, devices, rules) as JSON.", run: cmdExport},
 		{name: "sso", args: "show | oidc ... | saml ... | map ... | unmap ... | set ... | sp-metadata | off", summary: "Configure single sign-on for the admin web UI (OIDC or SAML 2.0).", help: ssoHelp, run: cmdSSO},
 		{name: "audit", args: "[--tail N]", summary: "Show the audit log (every change from the CLI, the web UI and SSO logins).", run: cmdAudit},
-		{name: "serve", args: "[--port 8080] [--renew-before 720h] [--admin-listen 127.0.0.1:8081] [--web-ui=false]",
+		{name: "serve", args: "[--port N] [--renew-before 720h] [--admin-listen 127.0.0.1:8081] [--web-ui=false]",
 			summary: "Serve the control API on the control node's overlay address, and the admin web UI.",
 			help: `The API and the web UI listen only on the control node's overlay address, i.e. inside
 the CNSA 2.0 tunnels. The web UI also listens on --admin-listen (loopback only) for local
@@ -291,6 +291,7 @@ func cmdInit(c *cli) error {
 	cidr := c.fs.String("cidr", "100.96.0.0/12", "overlay CIDR")
 	org := c.fs.String("org", "pqmesh", "organization (certificate O=)")
 	ikePort := c.fs.Int("ike-port", 0, "UDP port the control node's charon accepts IKE on, NAT-T style (0 = 500/4500)")
+	apiPort := c.fs.Int("control-port", control.DefaultControlPort, "TCP port of the control API on the control overlay address")
 	var eps multi
 	c.fs.Var(&eps, "endpoint", "public underlay endpoint IP[:port] (repeatable)")
 	c.parse(args())
@@ -301,6 +302,11 @@ func cmdInit(c *cli) error {
 	s, err := control.Init(*c.state, *org, *name, p, eps, *ikePort, c.tool)
 	if err != nil {
 		return err
+	}
+	if *apiPort != control.DefaultControlPort {
+		if err := s.SetControlPort(*apiPort); err != nil {
+			return err
+		}
 	}
 	m, err := s.NetMapFor(*name)
 	if err != nil {
@@ -1026,7 +1032,7 @@ func cmdAudit(c *cli) error {
 }
 
 func cmdServe(c *cli) error {
-	port := c.fs.Int("port", 8080, "API port on the control overlay address")
+	port := c.fs.Int("port", 0, "API port on the control overlay address (default: the one in the state, 8080 unless set by init --control-port or an earlier --port)")
 	renewBefore := c.fs.Duration("renew-before", 30*24*time.Hour, "renew device certificates this long before they expire (0 = never)")
 	adminListen := c.fs.String("admin-listen", "127.0.0.1:8081", "admin web UI for local users (loopback only; empty = off)")
 	webUI := c.fs.Bool("web-ui", envBool("PQMESH_WEB_UI", true), "serve the admin web UI and its API (env PQMESH_WEB_UI=off disables)")
@@ -1036,6 +1042,17 @@ func cmdServe(c *cli) error {
 	if !ok {
 		return fmt.Errorf("control node %q missing from state", s.Control)
 	}
+	if *port != 0 && *port != s.APIPort() {
+		// record it, so every device's netmap names the new port
+		log.Printf("control API port: %d -> %d", s.APIPort(), *port)
+		if err := s.SetControlPort(*port); err != nil {
+			return err
+		}
+		if m, err := s.NetMapFor(s.Control); err == nil {
+			_ = writeJSON(filepath.Join(*c.state, "self", "netmap.json"), m)
+		}
+		s.Audit("cli", "control-port", map[string]any{"port": *port})
+	}
 	srv := &control.Server{Dir: *c.state, Tool: c.tool, NoAdmin: !*webUI}
 	go maintenanceLoop(*c.state, c.tool, *renewBefore)
 	if *webUI && *adminListen != "" {
@@ -1043,7 +1060,7 @@ func cmdServe(c *cli) error {
 	} else if !*webUI {
 		log.Printf("admin web UI disabled (PQMESH_WEB_UI=off); use the pqmesh-control CLI")
 	}
-	return srv.ListenAndServe(netip.AddrPortFrom(cn.OverlayIP, uint16(*port)).String())
+	return srv.ListenAndServe(netip.AddrPortFrom(cn.OverlayIP, uint16(s.APIPort())).String())
 }
 
 // maintenanceLoop renews device certificates before they expire and keeps

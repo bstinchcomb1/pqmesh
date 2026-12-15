@@ -17,9 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +27,9 @@ import (
 	"github.com/bstinchcomb1/pqmesh/internal/swancfg"
 	"github.com/bstinchcomb1/pqmesh/internal/vici"
 )
+
+// AdapterName is the name of pqmesh's network adapter on Windows.
+const AdapterName = "pqmesh"
 
 // Agent holds the node's local configuration.
 type Agent struct {
@@ -167,11 +168,17 @@ func (a *Agent) Missing(m *netmap.NetMap) ([]string, error) {
 // returns the connections it started.
 func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 	var want []string
-	child := map[string]string{}
+	children := map[string][]string{}
 	for _, p := range m.SortedPeers() {
 		if swancfg.KeptUp(m, p, a.Opts) {
-			want = append(want, swancfg.ConnName(p.Name))
-			child[swancfg.ConnName(p.Name)] = swancfg.FirstChild(m, p)
+			name := swancfg.ConnName(p.Name)
+			want = append(want, name)
+			if a.Opts.NoTrap {
+				// no trap brings the other children up on demand
+				children[name] = swancfg.ChildNames(m, p)
+			} else {
+				children[name] = []string{swancfg.FirstChild(m, p)}
+			}
 		}
 	}
 	if len(want) == 0 {
@@ -187,11 +194,24 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 		return nil, err
 	}
 	have, up := map[string]bool{}, map[string]bool{}
+	kids := map[string]map[string]bool{} // conn -> CHILD_SA names present
 	for _, ev := range evs {
 		for _, k := range ev.Keys() {
 			have[k] = true
-			if s := ev.Sub(k); s != nil && s.Str("state") == "ESTABLISHED" {
+			s := ev.Sub(k)
+			if s == nil {
+				continue
+			}
+			if s.Str("state") == "ESTABLISHED" {
 				up[k] = true
+			}
+			if ch := s.Sub("child-sas"); ch != nil {
+				for _, id := range ch.Keys() {
+					if kids[k] == nil {
+						kids[k] = map[string]bool{}
+					}
+					kids[k][ch.Sub(id).Str("name")] = true
+				}
 			}
 		}
 	}
@@ -200,28 +220,49 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 	}
 	now := time.Now()
 	var started []string
-	for _, name := range want {
-		ds := a.dials[name]
-		if up[name] {
-			delete(a.dials, name) // healthy: next failure starts from the minimum again
-			continue
-		}
-		if have[name] || (ds != nil && now.Before(ds.next)) {
-			continue
+	// dial starts child on conn unless a recent attempt is still backing off.
+	dial := func(key, conn, child string) error {
+		ds := a.dials[key]
+		if ds != nil && now.Before(ds.next) {
+			return nil
 		}
 		if ds == nil {
 			ds = &dialState{delay: dialBackoffMin}
-			a.dials[name] = ds
+			a.dials[key] = ds
 		} else {
 			ds.delay = min(2*ds.delay, dialBackoffMax)
 		}
 		ds.next = now.Add(ds.delay)
 		// timeout -1: return at once, charon carries on (and retries).
-		if _, err := c.Command("initiate", vici.NewMessage().Set("child", child[name]).Set("ike", name).
+		if _, err := c.Command("initiate", vici.NewMessage().Set("child", child).Set("ike", conn).
 			Set("timeout", "-1").Set("init-limits", "no")); err != nil {
-			return started, fmt.Errorf("initiate %s: %w", name, err)
+			return fmt.Errorf("initiate %s: %w", conn, err)
 		}
-		started = append(started, name)
+		started = append(started, conn)
+		return nil
+	}
+	for _, name := range want {
+		if up[name] {
+			delete(a.dials, name) // healthy: next failure starts from the minimum again
+			// without traps, bring up any child that is missing
+			for _, ch := range children[name][1:] {
+				key := name + "/" + ch
+				if kids[name][ch] {
+					delete(a.dials, key)
+					continue
+				}
+				if err := dial(key, name, ch); err != nil {
+					return started, err
+				}
+			}
+			continue
+		}
+		if have[name] {
+			continue
+		}
+		if err := dial(name, name, children[name][0]); err != nil {
+			return started, err
+		}
 	}
 	return started, nil
 }
@@ -243,40 +284,6 @@ func (a *Agent) UsesLibipsec() (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// EnsureOverlay assigns the node's overlay address to a local interface (so
-// it can be a traffic-selector source address) and makes the overlay range
-// fail closed: a packet for an overlay address with no tunnel (peer not yet
-// in the netmap, SA down) hits an unreachable route instead of leaking to the
-// underlay default route in plaintext. Routes to real peers live in charon's
-// table 220, which is consulted first.
-func EnsureOverlay(m *netmap.NetMap) error {
-	ip := m.Self.OverlayIP
-	var cmds [][]string
-	switch runtime.GOOS {
-	case "linux":
-		cmds = [][]string{{"ip", "addr", "replace", fmt.Sprintf("%s/%d", ip, ip.BitLen()), "dev", "lo"}}
-		if m.OverlayCIDR.IsValid() {
-			cmds = append(cmds, []string{"ip", "route", "replace", "unreachable", m.OverlayCIDR.String()})
-		}
-	case "darwin":
-		cmds = [][]string{{"ifconfig", "lo0", "alias", fmt.Sprintf("%s/%d", ip, ip.BitLen())}}
-		if m.OverlayCIDR.IsValid() {
-			cmds = append(cmds, []string{"route", "-q", "-n", "add", "-net", m.OverlayCIDR.String(), "127.0.0.1", "-reject"})
-		}
-	default:
-		return fmt.Errorf("overlay address assignment is not implemented on %s yet (see docs/PLATFORMS.md)", runtime.GOOS)
-	}
-	for _, c := range cmds {
-		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-			if runtime.GOOS == "darwin" && strings.Contains(string(out), "File exists") {
-				continue
-			}
-			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
-		}
-	}
-	return nil
 }
 
 // LocalEndpoints lists this host's usable underlay addresses: global and
@@ -319,6 +326,9 @@ func LocalEndpoints(overlay netip.Prefix) []string {
 }
 
 func controlURL(m *netmap.NetMap, port int, path string) string {
+	if m.ControlPort != 0 {
+		port = m.ControlPort // the control server says where it listens
+	}
 	return fmt.Sprintf("http://%s%s", netip.AddrPortFrom(m.ControlOverlayIP, uint16(port)), path)
 }
 

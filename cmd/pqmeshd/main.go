@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -34,6 +35,7 @@ Usage:
   pqmeshd apply  --dir DIR               push DIR/netmap.json into charon once
   pqmeshd up     --dir DIR [flags]       apply, then follow the control server
   pqmeshd status --dir DIR               show peers and tunnel state
+  pqmeshd install-adapter                Windows: create the pqmesh network adapter (as administrator)
   pqmeshd version
 
 Flags for up:
@@ -56,14 +58,18 @@ Flags for up:
                           and the fail-closed overlay route
 
 Common flags:
-  --dir DIR               node state directory: node.key, netmap.json (default /etc/pqmesh)
+  --dir DIR               node state directory: node.key, netmap.json
+                          (default /etc/pqmesh; Windows: C:\pqmesh\etc)
   --netmap FILE           netmap JSON (default DIR/netmap.json)
-  --vici URI              charon's VICI socket (default unix:///run/pqmesh/charon.vici)
-  --control-port 8080     control API port on the control node's overlay address
+  --vici URI              charon's VICI socket (default unix:///run/pqmesh/charon.vici;
+                          Windows: tcp://127.0.0.1:4502)
+  --control-port 8080     control API port on the control node's overlay address,
+                          when the netmap does not name one (control_port)
   --no-addr               do not assign the overlay address locally (render/apply/up)
   --log-json              log as JSON lines
 
-Environment: PQMESH_OPENSSL (OpenSSL FIPS install prefix, default /opt/pqmesh/openssl).
+Environment: PQMESH_OPENSSL (OpenSSL FIPS install prefix, default
+/opt/pqmesh/openssl; Windows: C:\pqmesh\openssl).
 'pqmeshd <command> -h' lists every flag. See pqmeshd(8) and pqmesh(7).
 `
 
@@ -105,14 +111,14 @@ func main() {
 		fmt.Printf("Usage: pqmeshd %s [flags]\n\nFlags:\n", cmd)
 		fs.PrintDefaults()
 	}
-	dir := fs.String("dir", "/etc/pqmesh", "node state directory (node.key, netmap.json)")
+	dir := fs.String("dir", defaultDir(), "node state directory (node.key, netmap.json)")
 	name := fs.String("name", "", "node name (keygen)")
 	nmPath := fs.String("netmap", "", "netmap JSON (default DIR/netmap.json)")
 	uri := fs.String("vici", vici.DefaultURI, "charon VICI URI")
 	start := fs.String("start-action", "trap", "child start_action: trap|start")
 	interval := fs.Duration("interval", 10*time.Minute, "long-poll period (changes arrive immediately)")
 	heal := fs.Duration("heal-interval", 2*time.Second, "self-heal check interval (connections, anti-spoof rule, overlay routes)")
-	port := fs.Int("control-port", 8080, "control API port")
+	port := fs.Int("control-port", 8080, "control API port, when the netmap does not name one")
 	noAddr := fs.Bool("no-addr", false, "do not assign the overlay IP locally")
 	autoEP := fs.Bool("auto-endpoints", false, "report local addresses to the control server")
 	antispoof := fs.String("antispoof", "auto", "auto|off")
@@ -137,7 +143,9 @@ func main() {
 
 	a := &agent.Agent{VICI: *uri, KeyPath: filepath.Join(*dir, "node.key"),
 		Opts: swancfg.Options{StartAction: *start, KeepUp: keepUp, DPDDelay: secs(*dpd),
-			ReauthTime: secs(*reauth), ChildRekeyTime: secs(*rekey)}, Log: log}
+			ReauthTime: secs(*reauth), ChildRekeyTime: secs(*rekey),
+			// kernel-wfp keeps a trap's block filter in front of the SA
+			NoTrap: runtime.GOOS == "windows"}, Log: log}
 
 	switch cmd {
 	case "keygen":
@@ -153,6 +161,9 @@ func main() {
 		die(t.GenMLDSA87(key))
 		die(t.CSR(key, "/CN="+*name, csr))
 		fmt.Fprintf(os.Stderr, "wrote %s (ML-DSA-87, mode 0600) and %s; send the CSR to your control admin\n", key, csr)
+	case "install-adapter":
+		die(agent.InstallAdapter())
+		fmt.Printf("network adapter %q ready (Microsoft KM-TEST Loopback Adapter)\n", agent.AdapterName)
 	case "render":
 		m, err := netmap.Load(*nmPath)
 		die(err)
@@ -346,4 +357,11 @@ func healLoop(ctx context.Context, a *agent.Agent, m *netmap.NetMap, cur <-chan 
 			}
 		}
 	}
+}
+
+func defaultDir() string {
+	if runtime.GOOS == "windows" {
+		return `C:\pqmesh\etc`
+	}
+	return "/etc/pqmesh"
 }

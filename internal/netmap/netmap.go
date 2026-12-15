@@ -70,6 +70,9 @@ type NetMap struct {
 	NextCRLSHA384 string `json:"next_crl_sha384,omitempty"`
 	// ControlOverlayIP is where the control API listens (inside the mesh).
 	ControlOverlayIP netip.Addr `json:"control_overlay_ip"`
+	// ControlPort is the control API's TCP port (0: the agent's
+	// --control-port, default 8080).
+	ControlPort int `json:"control_port,omitempty"`
 	// OverlayCIDR is the whole overlay range (anti-spoofing scope).
 	OverlayCIDR netip.Prefix `json:"overlay_cidr"`
 }
@@ -107,6 +110,9 @@ func (m *NetMap) Validate() error {
 	}
 	if m.CAPEM == "" {
 		return fmt.Errorf("netmap: missing CA certificate")
+	}
+	if m.ControlPort < 0 || m.ControlPort > 65535 {
+		return fmt.Errorf("netmap: control_port %d out of range", m.ControlPort)
 	}
 	if m.OverlayCIDR.IsValid() {
 		for _, n := range all {

@@ -20,6 +20,18 @@ First public preview.
   is off.
 
 ### Added
+- Windows (experimental): strongSwan's Windows service (`charon-svc`, IPsec through the
+  Windows Filtering Platform) and OpenSSL with the FIPS provider cross-compiled with
+  MinGW; `pqmeshd` puts the overlay address on its own loopback adapter
+  (`pqmeshd install-adapter`); install/start/test scripts in `deploy/windows`
+  (docs/WINDOWS.md). Tested on Windows 10 22H2 against a Docker control node:
+  CNSA 2.0 tunnel up, overlay traffic flowing, `pqverify` compliant. strongSwan's
+  Windows backend keeps a trap policy's block filter in front of the SA, so on
+  Windows the agent uses no trap policies: it keeps a tunnel up to every peer it can
+  dial (the overlay route still ends at the loopback adapter, so it fails closed).
+- The control API port is configurable (`pqmesh-control init --control-port`,
+  `serve --port`, Docker `PQMESH_CONTROL_PORT`) and travels in every netmap
+  (`control_port`), so devices follow it.
 - `pqmesh-control ca-rollover --start|--reissue|--finish`: replace the root CA without
   re-enrolling devices, with per-device progress from their long-polls.
 - Fuzz tests for the XML parser and canonicaliser, SAML response validation, netmaps

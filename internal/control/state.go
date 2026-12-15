@@ -79,6 +79,9 @@ type State struct {
 	Issued  []IssuedCert            `json:"issued,omitempty"`
 	// CRLNumber is the number of the last CRL issued.
 	CRLNumber int `json:"crl_number,omitempty"`
+	// ControlPort is the control API's TCP port on the control node's overlay
+	// address (0 = DefaultControlPort). Every netmap carries it.
+	ControlPort int `json:"control_port,omitempty"`
 	// Rollover is set while the root CA is being replaced (rollover.go).
 	Rollover *Rollover         `json:"rollover,omitempty"`
 	Users    map[string]*User  `json:"users,omitempty"`
@@ -211,6 +214,34 @@ func (s *State) mutate(fn func() error) error {
 		return err
 	}
 	return s.save()
+}
+
+// DefaultControlPort is the control API port unless one is configured.
+const DefaultControlPort = 8080
+
+// APIPort returns the control API's TCP port.
+func (s *State) APIPort() int {
+	if s.ControlPort == 0 {
+		return DefaultControlPort
+	}
+	return s.ControlPort
+}
+
+// SetControlPort moves the control API to another port. Devices learn it from
+// their next netmap, which they fetch from the old port: change it before
+// enrolling devices, or give enrolled ones a fresh bundle (pqmesh-control
+// netmap) or pqmeshd --control-port.
+func (s *State) SetControlPort(p int) error {
+	if p < 1 || p > 65535 {
+		return fmt.Errorf("control port %d out of range 1-65535", p)
+	}
+	return s.mutate(func() error {
+		s.ControlPort = p
+		if p == DefaultControlPort {
+			s.ControlPort = 0
+		}
+		return nil
+	})
 }
 
 func (s *State) save() error {
@@ -519,6 +550,7 @@ func (s *State) NetMapFor(name string) (*netmap.NetMap, error) {
 	if c, ok := s.Nodes[s.Control]; ok {
 		m.ControlOverlayIP = c.OverlayIP
 	}
+	m.ControlPort = s.ControlPort
 	for _, pn := range s.SortedNames() {
 		p := s.Nodes[pn]
 		if pn == name {

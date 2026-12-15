@@ -29,7 +29,9 @@ type Server struct {
 	Calls []string
 	// Terminated lists the CHILD_SA unique IDs closed with terminate child-id.
 	Terminated []string
-	ln         net.Listener
+	// Initiated lists "ike/child" for every initiate command.
+	Initiated []string
+	ln        net.Listener
 }
 
 // New starts a fake server on a temporary unix socket.
@@ -123,7 +125,10 @@ func (s *Server) handle(c net.Conn) {
 			case "stats":
 				resp = vici.NewMessage().Set("plugins", s.Plugins)
 			case "initiate":
-				s.SAs[msg.Str("ike")] = vici.NewMessage().Set("state", "CONNECTING")
+				s.Initiated = append(s.Initiated, msg.Str("ike")+"/"+msg.Str("child"))
+				if s.SAs[msg.Str("ike")] == nil {
+					s.SAs[msg.Str("ike")] = vici.NewMessage().Set("state", "CONNECTING")
+				}
 			case "list-sas":
 				for n, sa := range s.SAs {
 					write(c, 7, "list-sa", vici.NewMessage().Set(n, sa))

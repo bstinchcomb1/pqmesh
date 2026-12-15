@@ -27,9 +27,8 @@ const (
 	pktEvent           = 7
 )
 
-// DefaultURI is charon's default VICI socket on Unix. pqmesh's strongswan.conf
-// moves it under /run/pqmesh; Windows builds of charon-svc use tcp://127.0.0.1:4502.
-const DefaultURI = "unix:///run/pqmesh/charon.vici"
+// DefaultURI (uri_*.go) is charon's VICI socket: under /run/pqmesh on Unix
+// (pqmesh's strongswan.conf), tcp://127.0.0.1:4502 for charon-svc on Windows.
 
 // Client is a synchronous VICI session. It is safe for use by one goroutine
 // at a time (calls are serialized with a mutex).

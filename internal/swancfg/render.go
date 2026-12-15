@@ -46,6 +46,15 @@ type Options struct {
 	// peer (dead-peer detection). Each idle probe is a ~90-byte exchange; on a
 	// metered link a longer delay trades detection time for data. Default 30s.
 	DPDDelay string
+	// NoTrap is for IPsec backends that cannot combine trap policies with
+	// installed SAs: strongSwan's kernel-wfp (Windows) installs a trap as a
+	// WFP block filter that stays in place, and a block in any sublayer beats
+	// the SA's tunnel filter, so every packet is dropped. Without traps, every
+	// peer with a known endpoint is kept up (the agent dials each child), and
+	// peers nobody can dial wait for the peer to dial in. No drop shunts
+	// either (kernel-wfp has none): traffic with no SA ends at the overlay
+	// route, which leads nowhere, so the overlay still fails closed.
+	NoTrap bool
 }
 
 func (o *Options) defaults() {
@@ -106,6 +115,9 @@ func KeptUp(m *netmap.NetMap, peer netmap.Node, o Options) bool {
 	if len(peer.Endpoints) == 0 {
 		return false
 	}
+	if o.NoTrap {
+		return true
+	}
 	if m.ControlOverlayIP.IsValid() && peer.OverlayIP == m.ControlOverlayIP && m.Self.OverlayIP != m.ControlOverlayIP {
 		return true
 	}
@@ -165,9 +177,18 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 		// "start" would make charon tear the SA down whenever the connection
 		// is reloaded with a change (a renewed certificate, a peer's new
 		// endpoint) and dial again.
-		child.Set("start_action", "trap").
+		start := "trap"
+		if o.NoTrap {
+			start = "none" // the agent dials every child
+		}
+		child.Set("start_action", start).
 			Set("dpd_action", "restart").
 			Set("close_action", "start")
+	} else if o.NoTrap {
+		// nobody can dial this peer: wait for it to dial in
+		child.Set("start_action", "none").
+			Set("dpd_action", "clear").
+			Set("close_action", "none")
 	} else {
 		child.Set("start_action", o.StartAction).
 			Set("dpd_action", "trap").
@@ -191,12 +212,14 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 			cc := child.Clone().Set("local_ts", c.Local).Set("remote_ts", c.Remote)
 			children.Set(c.Name, cc)
 		}
-		children.Set("deny", vici.NewMessage().
-			Set("mode", "drop").
-			Set("esp_proposals", cnsa2.ESPProposals).
-			Set("local_ts", []string{hostPrefix(m.Self.OverlayIP)}).
-			Set("remote_ts", []string{hostPrefix(peer.OverlayIP)}).
-			Set("start_action", "trap"))
+		if !o.NoTrap {
+			children.Set("deny", vici.NewMessage().
+				Set("mode", "drop").
+				Set("esp_proposals", cnsa2.ESPProposals).
+				Set("local_ts", []string{hostPrefix(m.Self.OverlayIP)}).
+				Set("remote_ts", []string{hostPrefix(peer.OverlayIP)}).
+				Set("start_action", "trap"))
+		}
 	}
 
 	// pqmesh always speaks IKE "NAT-T style" (RFC 7296 2.23: non-ESP marker,
@@ -239,6 +262,21 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 }
 
 // FirstChild names the CHILD_SA to initiate to bring a peer's tunnel up.
+// ChildNames lists the connection's CHILD_SAs that carry traffic (not the
+// deny shunt), FirstChild first.
+func ChildNames(m *netmap.NetMap, peer netmap.Node) []string {
+	if peer.Ports != nil {
+		if c := PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports); len(c) > 0 {
+			names := make([]string, len(c))
+			for i := range c {
+				names[i] = c[i].Name
+			}
+			return names
+		}
+	}
+	return []string{"mesh"}
+}
+
 func FirstChild(m *netmap.NetMap, peer netmap.Node) string {
 	if peer.Ports != nil {
 		if c := PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports); len(c) > 0 {

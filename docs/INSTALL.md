@@ -115,6 +115,14 @@ docker run -d --name pqmesh-control --network host --cap-add NET_ADMIN --device 
 docker exec pqmesh-control pqmesh-control sign --state /var/lib/pqmesh-control ...
 ```
 
+The control API listens on TCP 8080 on the control node's overlay address. If
+something on the host already uses 8080 (with `--network host`, a program bound to
+`0.0.0.0:8080` blocks it), pick another port with `-e PQMESH_CONTROL_PORT=<port>`
+when the control node is first started: every bundle names the port, so devices
+follow it. On a host firewall, allow that port from the overlay range only, for
+example `firewall-cmd --add-rich-rule='rule family="ipv4" source
+address="100.96.0.0/12" port port="<port>" protocol="tcp" accept'`.
+
 For Opengear appliances, see [PLATFORMS.md](PLATFORMS.md#docker-and-opengear) and
 `deploy/docker/compose.opengear.yml`.
 

@@ -123,7 +123,10 @@ charon's VICI socket (default
 .IR unix:///run/pqmesh/charon.vici ).
 .TP
 .BI \-\-control\-port " N"
-Control API port on the control node's overlay address (default 8080).
+Control API port on the control node's overlay address, used only when the
+netmap does not name one
+.RB ( control_port ;
+default 8080).
 .TP
 .B \-\-no\-addr
 Do not assign the overlay address locally.

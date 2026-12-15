@@ -7,7 +7,7 @@
 | Opengear OM1200/OM2200 (x86_64) | Docker `linux/amd64` | libipsec/TUN | as Docker | Ready to try on hardware |
 | Opengear CM8100 (ARMv7) | Docker `linux/arm/v7` (native) | libipsec/TUN | as Docker | Ready to try on hardware |
 | macOS | charon (kernel-pfroute + kernel-libipsec, utun) | libipsec | `lo0` alias | **Planned (M4)** |
-| Windows | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | TBD | **Planned (M5)** |
+| Windows | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | TBD | **Experimental**: builds, first hardware test in progress (docs/WINDOWS.md) |
 
 The OpenSSL FIPS provider's own tested OEs include Ubuntu 24.04, Windows 10 / Server 2025
 and macOS 15.5. That makes the macOS and Windows ports a good fit for the FIPS story.
@@ -112,7 +112,7 @@ stack built from the production image.
 
 ## Windows (M5)
 
-Two options; option A comes first:
+Option A is built (see [WINDOWS.md](WINDOWS.md)); option B stays on the roadmap.
 
 * **A. charon-svc with kernel-wfp.** IKE runs in charon with the OpenSSL FIPS provider
   (ML-KEM and ML-DSA happen here). ESP runs in Windows' native IPsec via WFP, with

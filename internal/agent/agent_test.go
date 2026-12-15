@@ -277,3 +277,51 @@ func TestFetchCARollover(t *testing.T) {
 		t.Fatal("CA change without announcement accepted")
 	}
 }
+
+// Without traps (Windows), the agent dials every child of every dialable
+// peer, and brings up a child that is missing from an established IKE SA.
+func TestEnsureUpNoTrap(t *testing.T) {
+	a, s := newAgent(t)
+	a.Opts.NoTrap = true
+	m := nm("control", "web")
+	m.ControlOverlayIP = m.Peers[0].OverlayIP
+	for i := range m.Peers {
+		m.Peers[i].Endpoints = []string{"192.0.2.1"}
+	}
+	m.Peers[1].Ports = &netmap.PortRules{To: []string{"tcp/443", "icmp"}}
+	if _, err := a.EnsureUp(m); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Initiated, " "); got != "pqmesh-control/mesh pqmesh-web/icmp" {
+		t.Fatalf("first pass initiated %q", got)
+	}
+	// web is up with only its first child: the second one gets dialled.
+	s.SAs["pqmesh-web"] = vici.NewMessage().Set("state", "ESTABLISHED").
+		Set("child-sas", vici.NewMessage().Set("icmp-1", vici.NewMessage().Set("name", "icmp")))
+	s.Initiated = nil
+	if _, err := a.EnsureUp(m); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Initiated, " "); got != "pqmesh-web/to-tcp" {
+		t.Fatalf("second pass initiated %q", got)
+	}
+	// still missing, but inside the backoff window: no redial
+	s.Initiated = nil
+	_, _ = a.EnsureUp(m)
+	if len(s.Initiated) != 0 {
+		t.Fatalf("redialled inside the backoff window: %v", s.Initiated)
+	}
+}
+
+// The netmap's control_port wins over the --control-port fallback.
+func TestControlURLPort(t *testing.T) {
+	m := nm("a", "control")
+	m.ControlOverlayIP = m.Peers[0].OverlayIP
+	if u := controlURL(m, 8080, "/healthz"); !strings.HasSuffix(u, ":8080/healthz") {
+		t.Fatalf("fallback: %s", u)
+	}
+	m.ControlPort = 7443
+	if u := controlURL(m, 8080, "/healthz"); !strings.HasSuffix(u, ":7443/healthz") {
+		t.Fatalf("netmap port: %s", u)
+	}
+}
