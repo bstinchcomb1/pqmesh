@@ -22,7 +22,10 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PREFIX="${1:-/opt/pqmesh/openssl}"
 WORK="${2:-$PWD/_build}"
 SRC="${PQMESH_SRC:-$HERE/_src}"
-JOBS="${JOBS:-$(nproc)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
+# the FIPS provider module's file name (macOS: fips.dylib)
+MOD=fips.so
+[ "$(uname -s)" = Darwin ] && MOD=fips.dylib
 
 mkdir -p "$WORK"
 cd "$WORK"
@@ -62,12 +65,12 @@ echo ">>> building the validated FIPS provider from $OPENSSL_FIPS_TAG"
 ( cd fips
   ./Configure "${TARGET[@]}" enable-fips no-tests no-docs shared >/dev/null
   make -s -j"$JOBS" >/dev/null )
-install -m 0755 fips/providers/fips.so "$ROOT/lib/ossl-modules/fips.so"
+install -m 0755 "fips/providers/$MOD" "$ROOT/lib/ossl-modules/$MOD"
 
 if [ -z "${CROSS:-}" ] && [ -z "$DESTDIR" ]; then
   echo ">>> fipsinstall (runs the provider's power-up self tests)"
   OPENSSL_CONF=/dev/null "$PREFIX/bin/openssl" fipsinstall \
-      -module "$PREFIX/lib/ossl-modules/fips.so" \
+      -module "$PREFIX/lib/ossl-modules/$MOD" \
       -out "$PREFIX/ssl/fipsmodule.cnf" -self_test_onload
 else
   echo ">>> skipping fipsinstall: run it on the target (pqmesh-entrypoint and install.sh do)"

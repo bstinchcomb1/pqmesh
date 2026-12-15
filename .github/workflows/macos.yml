@@ -1,0 +1,104 @@
+name: macos
+
+# The macOS client (experimental): OpenSSL + the FIPS provider, strongSwan
+# (userspace ESP on utun) and the Go binaries, built and smoke-tested on
+# Apple silicon.
+on:
+  push:
+    branches: [main, 'macos-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build dependencies
+        run: |
+          brew install autoconf automake libtool pkgconf gperf bison flex gettext jq
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+      - name: cache toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/pqmesh
+          key: toolchain-macos-${{ runner.arch }}-${{ hashFiles('third_party/**') }}
+      - name: build OpenSSL FIPS provider + strongSwan
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/pqmesh && sudo chown "$USER" /opt/pqmesh
+          third_party/build-openssl.sh /opt/pqmesh/openssl "$RUNNER_TEMP/build"
+          third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl "$RUNNER_TEMP/build"
+      - name: FIPS provider self-test on this Mac; non-approved algorithms refused
+        run: |
+          O=/opt/pqmesh/openssl
+          OPENSSL_CONF=/dev/null $O/bin/openssl fipsinstall -module $O/lib/ossl-modules/fips.dylib -out $O/ssl/fipsmodule.cnf -self_test_onload
+          OPENSSL_CONF=$O/ssl/openssl.cnf $O/bin/openssl list -providers
+          if OPENSSL_CONF=$O/ssl/openssl.cnf $O/bin/openssl genpkey -algorithm X25519 >/dev/null 2>&1; then echo "X25519 was allowed"; exit 1; fi
+          OPENSSL_CONF=$O/ssl/openssl.cnf $O/bin/openssl genpkey -algorithm ML-DSA-87 -propquery fips=yes >/dev/null
+      - name: Go build and tests (darwin)
+        env:
+          PQMESH_OPENSSL: /opt/pqmesh/openssl
+        run: |
+          go vet ./...
+          go test ./...
+          mkdir -p bin && go build -trimpath -o bin/ ./cmd/...
+      - name: charon (libipsec on utun) starts with the FIPS provider and takes a pqmesh configuration
+        env:
+          PQMESH_OPENSSL: /opt/pqmesh/openssl
+        run: |
+          set -x
+          sudo mkdir -p /var/run/pqmesh /var/log/pqmesh
+          sudo cp deploy/macos/strongswan.conf /opt/pqmesh/strongswan/etc/strongswan.conf
+          sudo env OPENSSL_CONF=/opt/pqmesh/openssl/ssl/openssl.cnf STRONGSWAN_CONF=/opt/pqmesh/strongswan/etc/strongswan.conf \
+              /opt/pqmesh/strongswan/libexec/ipsec/charon > "$RUNNER_TEMP/charon.out" 2>&1 &
+          for _ in $(seq 50); do [ -S /var/run/pqmesh/charon.vici ] && break; sleep 0.2; done
+          [ -S /var/run/pqmesh/charon.vici ] || { cat "$RUNNER_TEMP/charon.out"; exit 1; }
+          head -20 "$RUNNER_TEMP/charon.out"
+          S=$RUNNER_TEMP/state
+          bin/pqmesh-control init --state "$S" --name control --endpoint 192.0.2.1
+          for n in mac-a peer-b; do
+            bin/pqmeshd keygen --dir "$RUNNER_TEMP/$n" --name $n
+            bin/pqmesh-control sign --state "$S" --csr "$RUNNER_TEMP/$n/node.csr" --name $n --endpoint 192.0.2.9
+            cp "$S/issued/$n.netmap.json" "$RUNNER_TEMP/$n/netmap.json"
+          done
+          bin/pqmesh-control acl --state "$S" --src '*' --dst '*'
+          bin/pqmesh-control netmap --state "$S" --node mac-a > "$RUNNER_TEMP/mac-a/netmap.json"
+          sudo env PQMESH_OPENSSL=$PQMESH_OPENSSL bin/pqmeshd apply --dir "$RUNNER_TEMP/mac-a" --vici unix:///var/run/pqmesh/charon.vici
+          sudo env OPENSSL_CONF=/opt/pqmesh/openssl/ssl/openssl.cnf /opt/pqmesh/strongswan/sbin/swanctl --uri unix:///var/run/pqmesh/charon.vici --list-conns
+          ifconfig lo0 | grep -q "$(jq -r .self.overlay_ip "$RUNNER_TEMP/mac-a/netmap.json")" && echo "overlay address on lo0: OK"
+          sudo env PQMESH_OPENSSL=$PQMESH_OPENSSL bin/pqverify --vici unix:///var/run/pqmesh/charon.vici | tee "$RUNNER_TEMP/pqverify.txt" || true
+          grep -E 'PASS +fips-provider' "$RUNNER_TEMP/pqverify.txt"
+          grep -E 'PASS +plugins' "$RUNNER_TEMP/pqverify.txt"
+          grep -E 'PASS +conn pqmesh-' "$RUNNER_TEMP/pqverify.txt"
+      - name: logs
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/charon.out" 2>/dev/null | tail -60 || true
+          sudo tail -60 /var/log/pqmesh/charon.log 2>/dev/null || true
+      - name: package (experimental bundle)
+        run: |
+          D=$RUNNER_TEMP/pqmesh-macos-arm64
+          mkdir -p "$D"
+          cp -R /opt/pqmesh/openssl /opt/pqmesh/strongswan bin deploy/macos "$D/"
+          cp LICENSE NOTICE SOURCE-OFFER.md "$D/"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/pqmesh-macos-arm64-experimental.tar.gz" pqmesh-macos-arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pqmesh-macos-arm64
+          path: ${{ runner.temp }}/pqmesh-macos-arm64-experimental.tar.gz
+          retention-days: 14

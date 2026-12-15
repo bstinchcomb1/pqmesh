@@ -21,7 +21,7 @@ PREFIX="${1:-/opt/pqmesh/strongswan}"
 OSSL="${2:-/opt/pqmesh/openssl}"
 WORK="${3:-$PWD/_build}"
 SRC="${PQMESH_SRC:-$HERE/_src}"
-JOBS="${JOBS:-$(nproc)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 
 mkdir -p "$WORK"; cd "$WORK"
 if [ ! -d strongswan ]; then
@@ -47,9 +47,13 @@ done
 
 EXTRA=()
 [ "${LAB:-0}" = 1 ] && EXTRA+=(--enable-save-keys)
+PIDDIR=/run/pqmesh
 case "$(uname -s)" in
   Linux)  EXTRA+=(--enable-kernel-netlink --enable-kernel-libipsec --enable-socket-default) ;;
-  Darwin) EXTRA+=(--enable-kernel-pfroute --enable-kernel-libipsec --enable-socket-default --disable-kernel-netlink) ;;
+  # macOS: userspace ESP (libipsec, crypto in the FIPS provider) on a utun
+  # device; routes and addresses through the routing socket
+  Darwin) EXTRA+=(--enable-kernel-pfroute --enable-kernel-libipsec --enable-socket-default --disable-kernel-netlink)
+          PIDDIR=/var/run/pqmesh ;;
 esac
 
 DESTDIR="${DESTDIR:-}"
@@ -62,9 +66,9 @@ HOSTARGS=()
 PKG_CONFIG_PATH="$OSSL_ROOT/lib/pkgconfig" \
 CPPFLAGS="-I$OSSL_ROOT/include" \
 CFLAGS="-O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
-LDFLAGS="-L$OSSL_ROOT/lib -Wl,-rpath,$OSSL/lib -Wl,-rpath-link,$OSSL_ROOT/lib -Wl,-z,relro,-z,now" \
+LDFLAGS="-L$OSSL_ROOT/lib -Wl,-rpath,$OSSL/lib $(if [ "$(uname -s)" = Darwin ]; then :; else echo "-Wl,-rpath-link,$OSSL_ROOT/lib -Wl,-z,relro,-z,now"; fi)" \
 ./configure "${HOSTARGS[@]}" --prefix="$PREFIX" --sysconfdir="$PREFIX/etc" \
-    --with-piddir=/run/pqmesh \
+    --with-piddir="$PIDDIR" \
     --disable-defaults \
     --enable-charon --enable-swanctl --enable-pki --enable-ikev2 --disable-ikev1 \
     --enable-vici --enable-updown \
