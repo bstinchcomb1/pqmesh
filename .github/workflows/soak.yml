@@ -59,7 +59,7 @@ jobs:
       - name: collect
         if: always()
         run: sudo tar -C /tmp -czf soak-data.tgz --exclude='*/state' --exclude='*/cstate' --exclude='*/ssl' pqmesh-soak || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: soak

@@ -103,7 +103,7 @@ jobs:
       - name: logs
         if: always()
         run: sudo tar -C /tmp -czf lab-logs.tgz pqmesh-lab || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lab-${{ matrix.dataplane }}
@@ -152,7 +152,7 @@ jobs:
           sudo SAVE_KEYS=0 lab/lab.sh up
           sudo lab/opengear-sim.sh run | tee opengear-sim-armv7.txt
           grep -q "ARMv7 binaries under qemu-arm" opengear-sim-armv7.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: opengear-armv7
