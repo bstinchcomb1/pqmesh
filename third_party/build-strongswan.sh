@@ -67,7 +67,7 @@ PKG_CONFIG_PATH="$OSSL_ROOT/lib/pkgconfig" \
 CPPFLAGS="-I$OSSL_ROOT/include" \
 CFLAGS="-O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
 LDFLAGS="-L$OSSL_ROOT/lib -Wl,-rpath,$OSSL/lib $(if [ "$(uname -s)" = Darwin ]; then :; else echo "-Wl,-rpath-link,$OSSL_ROOT/lib -Wl,-z,relro,-z,now"; fi)" \
-./configure "${HOSTARGS[@]}" --prefix="$PREFIX" --sysconfdir="$PREFIX/etc" \
+./configure ${HOSTARGS[@]+"${HOSTARGS[@]}"} --prefix="$PREFIX" --sysconfdir="$PREFIX/etc" \
     --with-piddir="$PIDDIR" \
     --disable-defaults \
     --enable-charon --enable-swanctl --enable-pki --enable-ikev2 --disable-ikev1 \
@@ -76,7 +76,7 @@ LDFLAGS="-L$OSSL_ROOT/lib -Wl,-rpath,$OSSL/lib $(if [ "$(uname -s)" = Darwin ]; 
     --enable-nonce --enable-pem --enable-pkcs8 --enable-x509 \
     --enable-constraints --enable-revocation --enable-pubkey \
     --enable-mediation \
-    "${EXTRA[@]}" >/dev/null
+    ${EXTRA[@]+"${EXTRA[@]}"} >/dev/null
 
 make -s clean >/dev/null 2>&1 || true
 make -s -j"$JOBS" >/dev/null

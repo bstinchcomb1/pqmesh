@@ -56,14 +56,14 @@ ROOT="$DESTDIR$PREFIX"
 
 echo ">>> building $OPENSSL_LIB_TAG (libcrypto/libssl/apps) -> $ROOT ${CROSS:+(cross: $CROSS)}"
 ( cd lib
-  ./Configure "${TARGET[@]}" --prefix="$PREFIX" --libdir=lib --openssldir="$PREFIX/ssl" \
+  ./Configure ${TARGET[@]+"${TARGET[@]}"} --prefix="$PREFIX" --libdir=lib --openssldir="$PREFIX/ssl" \
       enable-fips no-tests no-docs shared "-Wl,-rpath,$PREFIX/lib" >/dev/null
   make -s -j"$JOBS" >/dev/null
   make -s install_sw install_ssldirs DESTDIR="$DESTDIR" >/dev/null )
 
 echo ">>> building the validated FIPS provider from $OPENSSL_FIPS_TAG"
 ( cd fips
-  ./Configure "${TARGET[@]}" enable-fips no-tests no-docs shared >/dev/null
+  ./Configure ${TARGET[@]+"${TARGET[@]}"} enable-fips no-tests no-docs shared >/dev/null
   make -s -j"$JOBS" >/dev/null )
 install -m 0755 "fips/providers/$MOD" "$ROOT/lib/ossl-modules/$MOD"
 
