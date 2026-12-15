@@ -20,6 +20,13 @@ First public preview.
   is off.
 
 ### Added
+- Certificate revocation: removing a device revokes all its unexpired certificates;
+  the CA issues an ML-DSA-87 CRL (FIPS provider) that every netmap carries and every
+  charon enforces. `pqmesh-control revoke --serial`, `pqmesh-control revoked`.
+- Service-specific access rules: `acl --port tcp/22 --port icmp` makes a rule one-way
+  and limited to those services, enforced by IPsec traffic selectors (one CHILD_SA per
+  direction and protocol, plus a drop policy). Agents close CHILD_SAs an access change
+  makes stale.
 - Single sign-on for the admin web UI: SAML 2.0 Web Browser SSO (tested against a
   Shibboleth-style pysaml2 IdP: signed Response, `urn:oid` attributes) and OpenID
   Connect (authorization code + PKCE; RS/PS/ES ID tokens). IdP groups map to pqmesh

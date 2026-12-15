@@ -135,3 +135,39 @@ func TestRemoteAddrsAcceptAnySource(t *testing.T) {
 		t.Fatalf("no endpoint: %v", got)
 	}
 }
+
+func TestPortChildren(t *testing.T) {
+	m := testMap()
+	m.Peers[0].Routes = nil
+	m.Peers[0].Ports = &netmap.PortRules{To: []string{"tcp/22", "tcp/8000-8100", "icmp"}, From: []string{"udp/161"}}
+	c := Conn(m, m.Peers[0], Options{})
+	ch := c.Sub("children")
+	self, peer := hostPrefix(m.Self.OverlayIP), hostPrefix(m.Peers[0].OverlayIP)
+	want := map[string][2]string{
+		"icmp":     {self + "[1]", peer + "[1]"},
+		"to-tcp":   {self + "[6]", peer + "[6/22] " + peer + "[6/8000-8100]"},
+		"from-udp": {self + "[17/161]", peer + "[17]"},
+	}
+	if got := strings.Join(ch.Keys(), ","); got != "icmp,to-tcp,from-udp,deny" {
+		t.Fatalf("children %s", got)
+	}
+	for name, ts := range want {
+		x := ch.Sub(name)
+		if l, r := strings.Join(x.List("local_ts"), " "), strings.Join(x.List("remote_ts"), " "); l != ts[0] || r != ts[1] {
+			t.Errorf("%s: %s <-> %s, want %s <-> %s", name, l, r, ts[0], ts[1])
+		}
+		if x.Str("esp_proposals") == "" && len(x.List("esp_proposals")) == 0 {
+			t.Errorf("%s has no ESP proposals", name)
+		}
+	}
+	if d := ch.Sub("deny"); d.Str("mode") != "drop" || d.Str("start_action") != "trap" {
+		t.Fatalf("deny child %v", d.Keys())
+	}
+	if FirstChild(m, m.Peers[0]) != "icmp" || FirstChild(m, m.Peers[1]) != "mesh" {
+		t.Fatal("FirstChild")
+	}
+	// the swanctl.conf rendering carries the numeric selectors
+	if conf := SwanctlConf(m, Options{}); !strings.Contains(conf, "[6/8000-8100]") || !strings.Contains(conf, "mode = drop") {
+		t.Fatalf("swanctl.conf:\n%s", conf)
+	}
+}

@@ -32,7 +32,9 @@ Set up and enrol
   init       create the ML-DSA-87 root CA and the control node
   sign       enrol a device from its CSR (pqmeshd keygen)
   renew      re-issue device certificates (serve does this 30 days ahead)
-  remove     remove a device; peers drop it within seconds
+  remove     remove a device and revoke its certificates; peers drop it within seconds
+  revoke     revoke one older certificate by serial
+  revoked    list revoked certificates (the CRL)
   devices    list devices (alias: nodes)
   netmap     print the netmap a device receives
 
@@ -40,7 +42,7 @@ Users, groups and access (deny by default)
   user       create, update, list and remove users; change a user's groups
   group      create, list and remove groups; add and remove members
   device     set a device's owner and device groups (tags)
-  acl        add, list and remove access rules
+  acl        add, list and remove access rules (whole pairs, or services: --port tcp/22)
   access     show what each device can reach
   import     apply a JSON directory (groups, users, devices, rules) atomically
   export     print the directory as JSON
@@ -170,6 +172,9 @@ Example:
 		{name: "renew", args: "--name DEVICE | --due DURATION",
 			summary: "Re-issue device certificates for the same key (serve does this 30 days before expiry).",
 			run:     cmdRenew},
+		{name: "revoke", args: "--serial HEX [--reason keyCompromise]",
+			summary: "Revoke one certificate (an older one of a device; to cut a device off, use remove).", run: cmdRevoke},
+		{name: "revoked", args: "[--json]", summary: "List revoked certificates and the CRL number.", run: cmdRevoked},
 		{name: "remove", args: "--name DEVICE",
 			summary: "Remove a device. Peers terminate and unload its tunnels within seconds.",
 			run:     cmdRemove},
@@ -196,14 +201,20 @@ Examples:
 		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t]",
 			summary: "Set a device's owner and device groups. With no changes, show the device.",
 			run:     cmdDevice},
-		{name: "acl", args: "--src SEL... --dst SEL... [--rule-name TEXT] | --list [--json] | --remove-rule N | --clear",
+		{name: "acl", args: "--src SEL... --dst SEL... [--port SVC...] [--rule-name TEXT] | --list [--json] | --remove-rule N | --clear",
 			summary: "Manage access rules. Access is deny-by-default: devices reach only the control node until a rule allows a pair.",
 			help: `Selectors: * (everything), a device name, tag:<t> (device group), user:<u> (devices
-user u owns), group:<g> (devices owned by members of user group g). Rules apply in
-both directions. "* <-> *" is a full mesh.
+user u owns), group:<g> (devices owned by members of user group g).
+
+A rule without --port lets the pair exchange anything, in both directions. With
+--port it is one-way and service-specific: --src may open those services on --dst
+(tcp/22, udp/161, tcp/8000-8100, tcp for every TCP port, icmp), replies flow back,
+and nothing else passes. The IPsec stacks enforce it: each service gets its own
+CHILD_SA whose traffic selectors carry the ports. "* <-> *" is a full mesh.
 
 Examples:
   pqmesh-control acl --src group:netops --dst tag:opengear --rule-name "netops to consoles"
+  pqmesh-control acl --src tag:jump --dst tag:opengear --port tcp/22 --port tcp/443 --port icmp
   pqmesh-control acl --list
   pqmesh-control acl --remove-rule 2`,
 			run: cmdACL},
@@ -333,7 +344,51 @@ func cmdRemove(c *cli) error {
 		return err
 	}
 	s.Audit("cli", "remove-device", map[string]string{"device": *name})
-	fmt.Printf("removed %s: peers drop its connection within seconds\n", *name)
+	fmt.Printf("removed %s and revoked its certificates: peers drop its connection and load the new CRL within seconds\n", *name)
+	return nil
+}
+
+func cmdRevoke(c *cli) error {
+	serial := c.fs.String("serial", "", "certificate serial (hex, as 'revoked' or 'openssl x509 -serial' prints it)")
+	reason := c.fs.String("reason", "keyCompromise", "keyCompromise | affiliationChanged | superseded | cessationOfOperation | unspecified")
+	c.parse(args())
+	if *serial == "" {
+		return usagef("revoke needs --serial (to revoke a whole device, use remove)")
+	}
+	s := c.open()
+	name, err := s.RevokeSerial(*serial, *reason)
+	if err != nil {
+		return err
+	}
+	s.Audit("cli", "revoke", map[string]string{"serial": *serial, "device": name, "reason": *reason})
+	fmt.Printf("revoked %s's certificate %s (%s); the new CRL reaches every device within seconds\n", name, *serial, *reason)
+	return nil
+}
+
+func cmdRevoked(c *cli) error {
+	c.json = c.fs.Bool("json", false, "JSON output")
+	c.parse(args())
+	s := c.open()
+	if *c.json {
+		printJSON(map[string]any{"crl_number": s.CRLNumber, "revoked": s.Revoked, "issued": s.Issued})
+		return nil
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "DEVICE\tSERIAL\tREVOKED\tREASON\tEXPIRES")
+	for _, r := range s.Revoked {
+		exp := "-"
+		if !r.NotAfter.IsZero() {
+			exp = r.NotAfter.Format("2006-01-02")
+			if r.NotAfter.Before(time.Now()) {
+				exp += " (expired, off the CRL)"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, dash(r.Serial), r.At.Format("2006-01-02 15:04"), dash(r.Reason), exp)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("CRL number %d, %s\n", s.CRLNumber, filepath.Join(*c.state, "crl.pem"))
 	return nil
 }
 
@@ -356,7 +411,7 @@ func cmdDevices(c *cli) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", x.Name, x.OverlayIP, dash(s.Owners[n]), dash(strings.Join(x.Endpoints, ",")), p, strings.Join(x.Tags, ","))
 	}
 	tw.Flush()
-	fmt.Printf("netmap version %d, %d users, %d access rules, %d removed nodes\n", s.Version, len(s.Users), len(s.ACLs), len(s.Revoked))
+	fmt.Printf("netmap version %d, %d users, %d access rules, %d revoked certificates (CRL %d)\n", s.Version, len(s.Users), len(s.ACLs), len(s.Revoked), s.CRLNumber)
 	return nil
 }
 
@@ -613,9 +668,10 @@ func cmdACL(c *cli) error {
 	clear := c.fs.Bool("clear", false, "remove all rules (every device isolated)")
 	removeRule := c.fs.Int("remove-rule", 0, "remove rule N (1-based, as --list numbers them)")
 	ruleName := c.fs.String("rule-name", "", "a name for the new rule")
-	var src, dst multi
+	var src, dst, ports multi
 	c.fs.Var(&src, "src", "selector on one side (repeatable)")
 	c.fs.Var(&dst, "dst", "selector on the other side (repeatable)")
+	c.fs.Var(&ports, "port", "only this service, which --src may open on --dst: tcp/22, udp/161, tcp/8000-8100, tcp, icmp (repeatable)")
 	c.parse(args())
 	s := c.open()
 	switch {
@@ -640,17 +696,30 @@ func cmdACL(c *cli) error {
 			fmt.Println("no rules: every device is isolated (it can reach only the control node)")
 		}
 		for i, r := range s.ACLs {
-			fmt.Printf("%d. %s <-> %s  %s\n", i+1, strings.Join(r.Src, ","), strings.Join(r.Dst, ","), r.Name)
+			fmt.Printf("%d. %s\n", i+1, ruleText(r))
 		}
 	default:
-		r := control.ACL{Name: *ruleName, Src: src, Dst: dst}
+		r := control.ACL{Name: *ruleName, Src: src, Dst: dst, Ports: ports}
 		if err := s.AddACL(r); err != nil {
 			return err
 		}
 		s.Audit("cli", "add-rule", r)
-		fmt.Printf("added rule %v <-> %v\n", []string(src), []string(dst))
+		fmt.Printf("added rule %s\n", ruleText(s.ACLs[len(s.ACLs)-1]))
 	}
 	return nil
+}
+
+// ruleText prints a rule: "a,b <-> c" (everything, both ways) or
+// "a -> c  tcp/22,icmp" (services).
+func ruleText(r control.ACL) string {
+	t := strings.Join(r.Src, ",") + " <-> " + strings.Join(r.Dst, ",")
+	if len(r.Ports) > 0 {
+		t = strings.Join(r.Src, ",") + " -> " + strings.Join(r.Dst, ",") + "  " + strings.Join(r.Ports, ",")
+	}
+	if r.Name != "" {
+		t += "  (" + r.Name + ")"
+	}
+	return t
 }
 
 func cmdAccess(c *cli) error {
@@ -666,8 +735,23 @@ func cmdAccess(c *cli) error {
 		}
 		reach := []string{}
 		for _, b := range names {
-			if a != b && s.Allowed(s.Nodes[a], s.Nodes[b]) {
+			if a == b {
+				continue
+			}
+			if ok, p := s.Access(s.Nodes[a], s.Nodes[b]); ok && p == nil {
 				reach = append(reach, b)
+			} else if ok {
+				svc := b + "["
+				if len(p.To) > 0 {
+					svc += "to:" + strings.Join(p.To, ",")
+				}
+				if len(p.From) > 0 {
+					if len(p.To) > 0 {
+						svc += " "
+					}
+					svc += "from:" + strings.Join(p.From, ",")
+				}
+				reach = append(reach, svc+"]")
 			}
 		}
 		out[a] = reach
@@ -798,9 +882,7 @@ func cmdServe(c *cli) error {
 		return fmt.Errorf("control node %q missing from state", s.Control)
 	}
 	srv := &control.Server{Dir: *c.state, Tool: c.tool, NoAdmin: !*webUI}
-	if *renewBefore > 0 {
-		go renewLoop(*c.state, c.tool, *renewBefore)
-	}
+	go maintenanceLoop(*c.state, c.tool, *renewBefore)
 	if *webUI && *adminListen != "" {
 		go func() { log.Printf("admin listener: %v", srv.ListenAdmin(*adminListen)) }()
 	} else if !*webUI {
@@ -809,16 +891,30 @@ func cmdServe(c *cli) error {
 	return srv.ListenAndServe(netip.AddrPortFrom(cn.OverlayIP, uint16(*port)).String())
 }
 
-// renewLoop renews device certificates before they expire, twice a day.
-func renewLoop(dir string, tool ossl.Tool, before time.Duration) {
+// maintenanceLoop renews device certificates before they expire and keeps
+// the CRL fresh, twice a day.
+func maintenanceLoop(dir string, tool ossl.Tool, before time.Duration) {
 	for {
-		if s, err := control.Open(dir, tool); err != nil {
-			log.Printf("renew: %v", err)
-		} else if done, err := s.RenewDue(before); err != nil {
-			log.Printf("renew: %v", err)
-		} else if len(done) > 0 {
-			s.Audit("serve", "renew", map[string]any{"devices": done})
-			log.Printf("renewed certificates expiring within %s: %s", before, strings.Join(done, " "))
+		s, err := control.Open(dir, tool)
+		if err != nil {
+			log.Printf("maintenance: %v", err)
+			time.Sleep(time.Hour)
+			continue
+		}
+		if before > 0 {
+			if done, err := s.RenewDue(before); err != nil {
+				log.Printf("renew: %v", err)
+			} else if len(done) > 0 {
+				s.Audit("serve", "renew", map[string]any{"devices": done})
+				log.Printf("renewed certificates expiring within %s: %s", before, strings.Join(done, " "))
+			}
+		}
+		if s.CRLDue() {
+			if err := s.RefreshCRL(); err != nil {
+				log.Printf("CRL: %v", err)
+			} else {
+				log.Printf("issued CRL number %d", s.CRLNumber)
+			}
 		}
 		time.Sleep(12 * time.Hour)
 	}

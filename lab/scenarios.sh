@@ -63,7 +63,8 @@ ctl user --name alice --email alice@example.com --group group:netops --group gro
 you=$(in_node node-a curl -s --interface "$(ovl node-a)" "http://$C:8080/admin/api/state" | jq -r .you)
 [ "$you" = alice@node-a ] && pass "admin API answers alice@node-a: identity is the device's tunnel certificate, no password" \
   || fail "admin API over the tunnel: got '$you'"
-if in_node control curl -s "http://127.0.0.1:8081/admin/" | grep -q "pqmesh admin"; then
+local_ui() { in_node control curl -s "http://127.0.0.1:8081/admin/" | grep -q "pqmesh admin"; }
+if wait_for 10 local_ui; then
   pass "admin web UI for local users on the control host (127.0.0.1:8081)"
 else fail "local admin web UI not served"; fi
 ctl acl --clear >/dev/null; ctl acl --src '*' --dst '*' --rule-name "lab: full mesh" >/dev/null
@@ -79,7 +80,10 @@ ctl remove --name node-z >/dev/null
 if wait_for 20 lacks_conn node-a pqmesh-node-z; then
   pass "removed node-z is unloaded on node-a; it has no connection left to reconnect with"
 else fail "node-z still configured on node-a after removal"; fi
-if ctl nodes | grep -q "1 removed nodes"; then pass "removal recorded on control"; else fail "removal not recorded"; fi
+if grep -q "^node-z .*cessationOfOperation" <<<"$(ctl revoked)"; then pass "removal revoked node-z's certificate (on the CRL)"; else fail "node-z not on the CRL"; fi
+zserial=$(OPENSSL_CONF=$PQMESH_OPENSSL/ssl/openssl.cnf "$PQMESH_OPENSSL/bin/openssl" x509 -noout -serial -in "$LAB/state/issued/node-z.pem" | cut -d= -f2)
+crl_has() { in_node "$1" "$SW/sbin/swanctl" --uri "$VICI" --list-certs --type x509crl 2>/dev/null | tr -d ':' | grep -qi "$2"; }
+if wait_for 20 crl_has node-a "$zserial"; then pass "node-a's charon loaded the new CRL listing node-z"; else fail "CRL with node-z not loaded on node-a"; fi
 
 echo "== 3. operator wipes connections with swanctl --load-conns"
 printf 'connections {}\n' >"$LAB/empty-swanctl.conf"
@@ -122,7 +126,8 @@ else pass "API not reachable on the control node's underlay address"; fi
 
 echo "== 7. certificate renewal"
 serial() { OPENSSL_CONF=$PQMESH_OPENSSL/ssl/openssl.cnf "$PQMESH_OPENSSL/bin/openssl" x509 -noout -serial; }
-before=$(jq -r .self.cert_pem "$LAB/node-b/netmap.json" | serial)
+jq -r .self.cert_pem "$LAB/node-b/netmap.json" >"$LAB/node-b/pre-renewal.pem"
+before=$(serial <"$LAB/node-b/pre-renewal.pem")
 ctl renew --name node-b >/dev/null
 issued=$(serial <"$LAB/state/issued/node-b.pem")
 if wait_for 15 bash -c "[ \"\$(jq -r .self.cert_pem '$LAB/node-b/netmap.json' | OPENSSL_CONF=$PQMESH_OPENSSL/ssl/openssl.cnf $PQMESH_OPENSSL/bin/openssl x509 -noout -serial)\" = '$issued' ]"; then
@@ -141,6 +146,65 @@ if wait_for 20 bash -c "[ \$(grep -c 'IKE_SA pqmesh-node-a\[[0-9]*\] established
    wait_for 15 ping_ok node-b node-a; then
   pass "full re-authentication with the renewed certificate succeeded; traffic flows"
 else fail "re-authentication with the renewed certificate failed ($(est) vs $n0 establishments)"; fi
+
+echo "== 8. a revoked certificate is refused during IKE_AUTH"
+# node-b's certificate from before the renewal is still within its validity
+# period. Present it to node-a (which still accepts node-b's identity): first
+# it works, then it is revoked, and node-a's charon must refuse it.
+old_pem=$LAB/node-b/pre-renewal.pem
+oldser=$(serial <"$old_pem" | cut -d= -f2)
+ep_a=$(jq -r '.peers[] | select(.name=="node-a") | .endpoints[0]' "$LAB/node-b/netmap.json")
+jq -r .ca_pem "$LAB/node-b/netmap.json" >"$LAB/node-b/ca-test.pem"
+"$BIN/pqmeshd" render --dir "$LAB/node-b" | awk '/^  pqmesh-node-a \{/{p=1} p{print} p&&/^  \}/{exit}' |
+  sed -e 's/^  pqmesh-node-a {/  oldcert-node-a {/' -e "s|certs = node.pem|certs = $old_pem|" \
+      -e "s|remote_addrs = .*|remote_addrs = ${ep_a%%:*}|" -e "s|cacerts = ca.pem|cacerts = $LAB/node-b/ca-test.pem|" -e 's/^    version = 2/    version = 2\n    childless = force/' \
+      -e '/^    children {/,/^    }/d' >"$LAB/oldcert.body"
+{ echo "connections {"; cat "$LAB/oldcert.body"; echo "}"; } >"$LAB/oldcert.conf"
+try_old() {
+  in_node node-b "$SW/sbin/swanctl" --uri "$VICI" --load-conns --file "$LAB/oldcert.conf" >/dev/null 2>&1
+  local out; out=$(in_node node-b timeout 20 "$SW/sbin/swanctl" --uri "$VICI" --initiate --ike oldcert-node-a --timeout 15 2>&1)
+  in_node node-b "$SW/sbin/swanctl" --uri "$VICI" --terminate --ike oldcert-node-a --force >/dev/null 2>&1
+  grep -q "completed successfully" <<<"$out"
+}
+if try_old; then pass "control: node-b's pre-renewal certificate ($oldser) still authenticates while not revoked"
+else fail "control experiment: the old certificate did not authenticate"; fi
+ctl revoke --serial "$oldser" --reason keyCompromise >/dev/null
+if wait_for 20 crl_has node-a "$oldser"; then pass "revoked $oldser; node-a loaded the new CRL within seconds"; else fail "new CRL not on node-a"; fi
+if ! try_old && grep -q "certificate was revoked" "$LAB/node-a/charon.log"; then
+  pass "node-a refused the revoked certificate during IKE_AUTH (charon: certificate was revoked)"
+else fail "node-a accepted a revoked certificate"; fi
+# drop the test connection (an empty --load-conns unloads it; the agent puts
+# node-b's own connections back) and check traffic
+in_node node-b "$SW/sbin/swanctl" --uri "$VICI" --load-conns --file "$LAB/empty-swanctl.conf" >/dev/null 2>&1
+no_test_conn() { ! in_node node-b "$SW/sbin/swanctl" --uri "$VICI" --list-conns 2>/dev/null | grep -q '^oldcert-node-a'; }
+if wait_for 15 has_conn node-b pqmesh-node-a && no_test_conn && wait_for 20 ping_ok node-b node-a; then
+  pass "node-b's current certificate is unaffected; traffic flows"
+else fail "node-b broken after the revocation test"; fi
+
+echo "== 9. service-specific rules (ports) are enforced by IPsec"
+# node-a may open tcp/8080 on node-b, nothing else, one way.
+serve() { in_node "$1" timeout 90 python3 -m http.server 8080 --bind "$(ovl "$1")" >/dev/null 2>&1 & }
+tcp_ok() { # from to: an HTTP request from $1's overlay address to $2:8080
+  in_node "$1" timeout 8 python3 -c 'import socket,sys
+s=socket.create_connection((sys.argv[1],8080),timeout=6,source_address=(sys.argv[2],0))
+s.sendall(b"GET / HTTP/1.0\r\n\r\n"); sys.exit(0 if s.recv(12).startswith(b"HTTP/") else 1)' "$(ovl "$2")" "$(ovl "$1")" 2>/dev/null
+}
+serve node-a; serve node-b; sleep 1
+ctl acl --clear >/dev/null
+ctl acl --src node-a --dst node-b --port tcp/8080 --rule-name "lab: a to b web only" >/dev/null
+children() { in_node "$1" "$SW/sbin/swanctl" --uri "$VICI" --list-conns 2>/dev/null | awk -v c="$2:" '$1==c{p=1;next} p&&/^[a-z]/{exit} p' ; }
+port_children() { local c; c=$(children node-a pqmesh-node-b); grep -q 'to-tcp:' <<<"$c" && grep -q 'deny:' <<<"$c"; }
+if wait_for 20 port_children; then
+  pass "node-a's connection to node-b now has a tcp/8080 CHILD_SA and a drop policy for the rest"
+else fail "port children not loaded on node-a: $(children node-a pqmesh-node-b | tr -s ' \n' ' ')"; fi
+if wait_for 15 tcp_ok node-a node-b; then pass "node-a -> node-b tcp/8080 works"; else fail "node-a -> node-b tcp/8080 blocked"; fi
+if ! ping_ok node-a node-b; then pass "node-a -> node-b ping (icmp) is dropped"; else fail "icmp passed a tcp/8080-only rule"; fi
+if ! tcp_ok node-b node-a; then pass "node-b -> node-a tcp/8080 is dropped (the rule is one-way)"; else fail "reverse direction passed"; fi
+# back to the lab's full mesh
+ctl acl --clear >/dev/null
+ctl acl --src '*' --dst '*' --rule-name "lab: full mesh" >/dev/null
+if wait_for 20 ping_ok node-a node-b && wait_for 10 ping_ok node-b node-a; then pass "full mesh restored: ping works both ways"
+else fail "full mesh not restored"; fi
 
 echo; echo "Scenario summary"; printf '%s\n' "${RESULTS[@]}"
 f=$(printf '%s\n' "${RESULTS[@]}" | grep -c '^FAIL'); echo "$((${#RESULTS[@]} - f)) passed, $f failed"

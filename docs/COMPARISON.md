@@ -36,7 +36,7 @@ admin UI, SSO), different engine and priorities.
 | Who runs the control server | Tailscale's hosted service (Headscale is a separate, unofficial self-hosted option) | You, on your own host |
 | How a device joins | A user signs in on the device | The device makes a key; an admin signs its request. SSO is for admins of the web UI only |
 | Default access | A new tailnet's policy allows all traffic until you change it | Every device isolated until a rule allows a pair |
-| Rule granularity | Ports and protocols | Device pairs (ports on the roadmap) |
+| Rule granularity | Ports and protocols | Device pairs, or services (tcp/udp ports, icmp) enforced by IPsec traffic selectors |
 | Hard networks | Relays (DERP) and HTTPS fallback; works between two devices both behind NAT | Needs UDP; no relay yet, so two devices both behind carrier NAT can't reach each other directly |
 | Platforms | Linux, macOS, Windows, iOS, Android and more | Linux and Docker (amd64, arm64, armv7); macOS and Windows on the roadmap |
 | Extras | MagicDNS, file sharing, SSH, exit nodes, and more | None of these yet |

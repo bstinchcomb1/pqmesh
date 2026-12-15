@@ -422,12 +422,9 @@ func (s *State) Import(d Directory, o ImportOptions) (string, error) {
 			}
 		}
 	}
-	for _, r := range d.Rules {
-		if len(r.Src) == 0 || len(r.Dst) == 0 {
-			return "", fmt.Errorf("rule %q needs src and dst", r.Name)
-		}
-		if err := validateSelectors(append(append([]string{}, r.Src...), r.Dst...)); err != nil {
-			return "", err
+	for i := range d.Rules {
+		if err := d.Rules[i].validate(); err != nil {
+			return "", fmt.Errorf("rule %q: %w", d.Rules[i].Name, err)
 		}
 	}
 	var summary string
@@ -495,7 +492,7 @@ func (s *State) Import(d Directory, o ImportOptions) (string, error) {
 			for _, r := range d.Rules {
 				dup := false
 				for _, x := range s.ACLs {
-					if equal(x.Src, r.Src) && equal(x.Dst, r.Dst) {
+					if equal(x.Src, r.Src) && equal(x.Dst, r.Dst) && equal(x.Ports, r.Ports) {
 						dup = true
 						break
 					}

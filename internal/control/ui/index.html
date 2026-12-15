@@ -95,11 +95,12 @@
 <section id="rules" hidden>
   <h2>Access rules</h2>
   <p class="hint" id="rulesHint"></p>
-  <table><thead><tr><th>#</th><th>Name</th><th>From</th><th></th><th>To</th><th></th></tr></thead><tbody id="ruleRows"></tbody></table>
+  <table><thead><tr><th>#</th><th>Name</th><th>From</th><th></th><th>To</th><th>Services</th><th></th></tr></thead><tbody id="ruleRows"></tbody></table>
   <form class="inline" id="ruleForm">
     <label>Name <input name="name" maxlength="80" placeholder="netops to console servers"></label>
     <label>From (any of) <select name="src" multiple required id="ruleSrc"></select></label>
     <label>To (any of) <select name="dst" multiple required id="ruleDst"></select></label>
+    <label>Services <input name="ports" maxlength="200" placeholder="all, or tcp/22 tcp/443 icmp"></label>
     <button class="act">Add rule</button>
   </form>
 </section>
@@ -180,12 +181,13 @@ function render(v) {
   }));
   // rules
   $("#rulesHint").textContent = v.rules && v.rules.length
-    ? "A device pair gets a tunnel only if some rule matches it, in either direction."
-    : "There are no rules, so every device can reach every other device (full mesh). The first rule you add turns this off: from then on, only what the rules allow.";
+    ? "A device pair gets a tunnel only if some rule matches it. A rule without services allows everything, both ways; with services (tcp/22, udp/161, icmp...) only From may open those on To."
+    : "There are no rules, so every device is isolated: each can reach only the control node. Add a rule to let devices talk.";
   const sels = ["*"].concat(v.groups.map(g => g.name), tagNames, (v.users || []).map(u => "user:" + u.name), v.devices.map(d => d.name));
   options($("#ruleSrc"), sels, true); options($("#ruleDst"), sels, true);
   $("#ruleRows").replaceChildren(...(v.rules || []).map((r, i) => el("tr", {}, el("td", {}, i + 1), el("td", {}, r.name || ""),
-    el("td", {}, r.src.map(chip)), el("td", { class: "muted" }, "↔"), el("td", {}, r.dst.map(chip)),
+    el("td", {}, r.src.map(chip)), el("td", { class: "muted" }, r.ports && r.ports.length ? "→" : "↔"), el("td", {}, r.dst.map(chip)),
+    el("td", {}, r.ports && r.ports.length ? r.ports.join(" ") : el("span", { class: "muted" }, "everything, both ways")),
     el("td", {}, el("button", { class: "link bad", onclick: () => confirm("Remove rule " + (i + 1) + "?") &&
       change("DELETE", "/admin/api/rules/" + i, undefined, "Rule removed") }, "Remove")))));
   // matrix
@@ -205,8 +207,10 @@ $("#userForm").addEventListener("submit", e => { e.preventDefault(); const f = e
 $("#groupForm").addEventListener("submit", e => { e.preventDefault(); const f = e.target; const n = f.kind.value + f.name.value;
   change("PUT", "/admin/api/groups/" + encodeURIComponent(n), { description: f.description.value }, "Saved " + n).then(() => f.reset()); });
 $("#ruleForm").addEventListener("submit", e => { e.preventDefault(); const f = e.target;
-  if (!(V.rules || []).length && !confirm("This is the first rule: from now on devices can only reach what the rules allow. Continue?")) return;
-  change("POST", "/admin/api/rules", { name: f.name.value, src: selected(f.src), dst: selected(f.dst) }, "Rule added").then(() => f.reset()); });
+  const ports = f.ports.value.split(/[\s,]+/).filter(Boolean);
+  const body = { name: f.name.value, src: selected(f.src), dst: selected(f.dst) };
+  if (ports.length) body.ports = ports;
+  change("POST", "/admin/api/rules", body, "Rule added").then(() => f.reset()); });
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
   document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== b.dataset.tab);

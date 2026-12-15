@@ -51,6 +51,22 @@ func (m *Message) Set(k string, v any) *Message {
 	return m
 }
 
+// Clone returns a deep copy.
+func (m *Message) Clone() *Message {
+	c := NewMessage()
+	for _, k := range m.keys {
+		switch v := m.vals[k].(type) {
+		case *Message:
+			c.Set(k, v.Clone())
+		case []string:
+			c.Set(k, append([]string(nil), v...))
+		default:
+			c.Set(k, v)
+		}
+	}
+	return c
+}
+
 // Keys returns the keys in insertion (wire) order.
 func (m *Message) Keys() []string { return append([]string(nil), m.keys...) }
 

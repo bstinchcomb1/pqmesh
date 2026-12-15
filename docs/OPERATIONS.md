@@ -65,8 +65,23 @@ fallback is on the roadmap.
 
 Access is **deny by default**. Devices, and the users who own them, are isolated: a
 device can reach only the control node until a rule allows a pair. A pair the rules do
-not allow has **no IKE connection at all**, so it gets no SA and no route. Port-level
-rules inside an allowed pair are on the roadmap.
+not allow has **no IKE connection at all**, so it gets no SA and no route.
+
+A rule can also name **services** with `--port` (repeatable): `tcp/22`, `udp/161`,
+`tcp/8000-8100`, `tcp` (every TCP port) or `icmp`. Such a rule is one-way: `--src` may
+open those services on `--dst`, replies flow back, and nothing else passes. Each service
+gets its own CHILD_SA whose IPsec traffic selectors carry the ports, so both IPsec
+stacks enforce it (outbound policies, and inbound checks of every decrypted packet), and
+a drop policy covers the rest of the pair. A rule without `--port` between the same pair
+allows everything and wins.
+
+```bash
+# the jump hosts may SSH and HTTPS into the console servers, and ping them; nothing else
+pqmesh-control acl --src tag:jump --dst tag:opengear --port tcp/22 --port tcp/443 --port icmp
+```
+
+When a rule changes, agents close the CHILD_SAs it affects at once, so a narrowed rule
+takes effect within seconds rather than at the next re-authentication.
 
 | Concept | Selector | Example |
 |---|---|---|
@@ -170,11 +185,27 @@ change, from the UI, the API or the CLI, and every SSO sign-in, is appended to
 
 ## Removing a node
 
-`pqmesh-control remove --name X` deletes the node from every netmap. Within about a
-second (when their long-polls return), peers terminate their SAs with X and unload its
-connection, so X can no longer establish an SA with anyone. Its certificate stays cryptographically valid until it
-expires (397 days). CRL distribution is roadmap item M3. If you suspect the node's key
-was compromised, also rotate the CA (see below) when practical.
+`pqmesh-control remove --name X` deletes the node from every netmap and **revokes every
+unexpired certificate it was issued** (renewals keep the key, so older certificates
+would otherwise still authenticate it). Within about a second (when their long-polls
+return), peers terminate their SAs with X, unload its connection, and load the new
+certificate revocation list (CRL) into charon, whose revocation plugin then refuses X's
+certificates during IKE_AUTH.
+
+The CRL is signed with the CA key (ML-DSA-87, in the FIPS provider), travels in every
+netmap (left out, like the CA, when the agent already holds it), and is re-issued by
+`serve` every 7 days (valid 30). An expired certificate drops off the CRL. Revocation
+checking is "relaxed": a revoked certificate always fails, but a device that has been
+offline long enough for its CRL to expire can still reconnect and fetch a new one.
+
+```bash
+pqmesh-control revoked                       # revoked certificates, CRL number
+pqmesh-control revoke --serial 7A3F... --reason keyCompromise   # one older certificate
+```
+
+`revoke` is for a single older certificate (for example a backup of a device's files
+that leaked from before a renewal). To cut a device off, use `remove`; if its key was
+compromised, enrol it again with a new key.
 
 ## Certificate renewal
 

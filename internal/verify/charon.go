@@ -195,6 +195,12 @@ func checkConns(r *Report, c *vici.Client, o CharonOptions) {
 			children := conn.Sub("children")
 			for _, cn := range children.Keys() {
 				ch := children.Sub(cn)
+				if m := strings.ToUpper(ch.Str("mode")); m == "DROP" || m == "PASS" {
+					if m == "PASS" {
+						problems = append(problems, cn+" is a bypass (PASS) policy")
+					}
+					continue // a shunt never negotiates an SA
+				}
 				esp := ch.Sub("esp_proposals")
 				for _, pk := range esp.Keys() {
 					p := esp.Sub(pk)

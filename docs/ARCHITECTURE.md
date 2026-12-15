@@ -106,7 +106,10 @@ for the route.
   This keeps every IKE SA ML-DSA-87-authenticated, as the profile requires. Automated
   enrolment is on the roadmap. The options are EST over a CNSA 2.0 TLS 1.3 profile, or a
   separate PSK/PPK enrolment responder flagged as a documented profile deviation.
-* Revocation, CRL distribution and an HSM-backed CA key are on the roadmap (M3).
+* Removing a device revokes its certificates. The CA signs a CRL (ML-DSA-87, FIPS
+  provider), every netmap carries it, agents load it into charon, and charon's
+  revocation plugin checks peers against it during IKE_AUTH. An HSM-backed CA key is on
+  the roadmap (M3).
 
 ## Mesh model
 
@@ -116,8 +119,11 @@ for the route.
   `dpd_action` and `close_action` also trap.
 * **ACLs decide which SAs can exist.** Access is deny-by-default: a node gets a connection
   only to the control node and to peers a rule allows. A peer the ACL forbids has no
-  connection, so no SA and no route. Port-level filtering inside permitted SAs is a
-  roadmap item.
+  connection, so no SA and no route. A rule with services (`--port tcp/22`) gives the
+  pair one CHILD_SA per direction and protocol, with the ports in the traffic
+  selectors, plus a `mode = drop` policy for the rest of the pair; the IPsec stacks
+  enforce the selectors on both ends. Agents close CHILD_SAs an access change makes
+  stale (their selectors survive rekeying).
 * The agent owns the `pqmesh-*` connection namespace. It loads new peers, and
   terminates and unloads removed ones.
 * A separate **heal loop** (every 2 s, independent of the control server) restores what

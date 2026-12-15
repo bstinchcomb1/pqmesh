@@ -69,7 +69,18 @@ Re\-issue certificates for the same key.
 does this on its own 30 days before expiry.
 .TP
 .B remove \fB\-\-name\fR \fIDEVICE\fR
-Remove a device; its peers terminate and unload its tunnels within seconds.
+Remove a device and revoke every unexpired certificate it was issued; its peers
+terminate and unload its tunnels and load the new CRL within seconds.
+.TP
+.B revoke \fB\-\-serial\fR \fIHEX\fR [\fB\-\-reason\fR keyCompromise]
+Revoke one certificate, such as an older one of a device from before a renewal.
+A device's current certificate cannot be revoked this way: use
+.BR remove .
+Reasons: keyCompromise, affiliationChanged, superseded, cessationOfOperation,
+unspecified.
+.TP
+.B revoked \fR[\fB\-\-json\fR]
+List revoked certificates and the number of the current CRL.
 .TP
 .B devices \fR[\fB\-\-json\fR]
 List enrolled devices (alias:
@@ -110,9 +121,15 @@ and for group:admins).
 .B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR]
 Set a device's owner and device groups; with no changes, show the device.
 .TP
-.B acl \fB\-\-src\fR \fISEL\fR... \fB\-\-dst\fR \fISEL\fR... [\fB\-\-rule\-name\fR \fITEXT\fR]
+.B acl \fB\-\-src\fR \fISEL\fR... \fB\-\-dst\fR \fISEL\fR... [\fB\-\-port\fR \fISVC\fR]... [\fB\-\-rule\-name\fR \fITEXT\fR]
 Add an access rule.
-Rules apply in both directions.
+Without
+.B \-\-port
+the pair may exchange anything, in both directions.
+With
+.BR \-\-port " (tcp/22, udp/161, tcp/8000-8100, tcp, icmp)"
+the rule is one-way: the source may open those services on the destination,
+replies flow back, and nothing else passes; IPsec traffic selectors enforce it.
 Selectors:
 .B *
 (everything), a device name,
@@ -234,7 +251,9 @@ Body:
 .TP
 .B POST /admin/api/rules\fR, \fBDELETE /admin/api/rules/\fIN\fR
 Body for POST:
-.BR {"name":"...","src":["group:g"],"dst":["tag:t"]} .
+.BR {"name":"...","src":["group:g"],"dst":["tag:t"],"ports":["tcp/22"]}
+.RB ( ports
+optional).
 .TP
 .B GET /admin/api/export\fR, \fBPOST /admin/api/import\fR[?replace_rules=1&prune_users=1&prune_groups=1]
 The directory format of
@@ -265,6 +284,9 @@ Devices, users, groups, owners and rules.
 .I /var/lib/pqmesh-control/ca.key\fR, \fIca.pem
 The ML\-DSA\-87 root CA.
 Keep the key secret and backed up.
+.TP
+.I /var/lib/pqmesh-control/crl.pem
+The current certificate revocation list.
 .TP
 .I /var/lib/pqmesh-control/sso.json
 SSO configuration (mode 0600; may hold the OIDC client secret).

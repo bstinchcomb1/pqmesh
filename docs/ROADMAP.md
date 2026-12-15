@@ -77,8 +77,8 @@ upstreamed or carried in the patch queue.
 ## M3: Operations and PKI (≈ 6 weeks)
 
 * HSM/PKCS#11-backed CA key (validated HSM with ML-DSA), and two-person approval for `sign`.
-* Revocation (CRL over the control API) and short-lived node certs. Automatic renewal
-  (same key, 30 days ahead) shipped in 0.1.0. Key rotation on renewal, and CA
+* Short-lived node certs. Revocation (CRLs in the netmap, enforced by charon) and
+  automatic renewal (same key, 30 days ahead) shipped in 0.1.0. Key rotation on renewal, and CA
   rollover, are still to do.
 * Automated enrolment: EST over a CNSA 2.0 TLS 1.3 profile (ML-KEM-1024, ML-DSA-87), or
   a PSK/PPK enrolment responder documented as a profile deviation.

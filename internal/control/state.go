@@ -32,15 +32,40 @@ type ACL struct {
 	Name string   `json:"name,omitempty"`
 	Src  []string `json:"src"`
 	Dst  []string `json:"dst"`
+	// Ports, when set, makes the rule one-way and service-specific: Src may
+	// open these services on Dst ("tcp/22", "udp/161", "tcp/8000-8100",
+	// "icmp"); replies flow back. Without Ports the pair may exchange
+	// anything, both ways.
+	Ports []string `json:"ports,omitempty"`
 }
 
-// Revocation records a removed node. Its certificate stays cryptographically
-// valid until expiry, but no peer has a connection for it any more, so it
-// cannot establish an SA (see docs/OPERATIONS.md#removing-a-node).
+// validate checks a rule and normalises its ports.
+func (a *ACL) validate() error {
+	if len(a.Src) == 0 || len(a.Dst) == 0 {
+		return errors.New("acl needs --src and --dst")
+	}
+	if err := validateSelectors(append(append([]string{}, a.Src...), a.Dst...)); err != nil {
+		return err
+	}
+	if len(a.Ports) > 0 {
+		p, err := netmap.NormPorts(a.Ports)
+		if err != nil {
+			return err
+		}
+		a.Ports = p
+	}
+	return nil
+}
+
+// Revocation records a revoked certificate (a removed device's, or one an
+// operator revoked). Serial is empty in entries from before CRLs existed.
 type Revocation struct {
-	Name    string    `json:"name"`
-	Subject string    `json:"subject"`
-	At      time.Time `json:"at"`
+	Name     string    `json:"name"`
+	Subject  string    `json:"subject"`
+	At       time.Time `json:"at"`
+	Serial   string    `json:"serial,omitempty"`
+	NotAfter time.Time `json:"not_after,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
 }
 
 // State is persisted as state.json in the state directory.
@@ -51,10 +76,13 @@ type State struct {
 	Nodes   map[string]*netmap.Node `json:"nodes"`
 	ACLs    []ACL                   `json:"acls,omitempty"`
 	Revoked []Revocation            `json:"revoked,omitempty"`
-	Users   map[string]*User        `json:"users,omitempty"`
-	Groups  map[string]*Group       `json:"groups,omitempty"`
-	Owners  map[string]string       `json:"owners,omitempty"` // device -> user
-	Version int                     `json:"version"`
+	Issued  []IssuedCert            `json:"issued,omitempty"`
+	// CRLNumber is the number of the last CRL issued.
+	CRLNumber int               `json:"crl_number,omitempty"`
+	Users     map[string]*User  `json:"users,omitempty"`
+	Groups    map[string]*Group `json:"groups,omitempty"`
+	Owners    map[string]string `json:"owners,omitempty"` // device -> user
+	Version   int               `json:"version"`
 
 	dir string
 	ssl ossl.Tool
@@ -139,7 +167,7 @@ func Init(dir, org, controlName string, cidr netip.Prefix, controlEndpoints []st
 	if _, err := s.Sign(filepath.Join(selfDir, "node.csr"), controlName, controlEndpoints, []string{"tag:control"}, ikePort); err != nil {
 		return nil, err
 	}
-	return s, nil
+	return s, s.RefreshCRL() // an empty CRL from the start
 }
 
 // Open loads an existing state directory.
@@ -259,7 +287,7 @@ func (s *State) Sign(csr, name string, endpoints, tags []string, ikePort int) (*
 		n = &netmap.Node{Name: name, OverlayIP: ip, Endpoints: endpoints, IKEPort: ikePort,
 			Subject: s.Subject(name), CertPEM: string(certPEM), Tags: tags}
 		s.Nodes[name] = n
-		return nil
+		return s.recordIssued(name, string(certPEM))
 	})
 	return n, err
 }
@@ -279,8 +307,6 @@ func sanitizeDNS(org string) string {
 	return string(b)
 }
 
-// Remove deletes a node from the mesh. Every peer unloads its connection
-// (and terminates any SA) on its next netmap poll.
 // CertLifetimeDays is the validity of node certificates.
 const CertLifetimeDays = 397
 
@@ -315,7 +341,7 @@ func (s *State) renewLocked(name string) error {
 		return err
 	}
 	n.CertPEM = string(certPEM)
-	return nil
+	return s.recordIssued(name, n.CertPEM)
 }
 
 // RenewDue renews every node certificate that expires within `before` and
@@ -346,6 +372,9 @@ func (s *State) RenewDue(before time.Duration) ([]string, error) {
 	return done, err
 }
 
+// Remove deletes a node from the mesh and revokes its certificates. Every
+// peer unloads its connection (and terminates any SA) and loads the new CRL
+// on its next netmap poll.
 func (s *State) Remove(name string) error {
 	return s.mutate(func() error {
 		n, ok := s.Nodes[name]
@@ -355,10 +384,12 @@ func (s *State) Remove(name string) error {
 		if name == s.Control {
 			return errors.New("refusing to remove the control node")
 		}
+		// revoke every unexpired certificate it was ever issued (renewals
+		// keep the key, so older certificates would still authenticate it)
+		s.revokeLocked(name, n.Subject, "cessationOfOperation", s.liveSerials(name))
 		delete(s.Nodes, name)
 		delete(s.Owners, name)
-		s.Revoked = append(s.Revoked, Revocation{Name: name, Subject: n.Subject, At: time.Now().UTC()})
-		return nil
+		return s.writeCRLLocked()
 	})
 }
 
@@ -400,10 +431,7 @@ func equal(a, b []string) bool {
 
 // AddACL appends an ACL rule.
 func (s *State) AddACL(a ACL) error {
-	if len(a.Src) == 0 || len(a.Dst) == 0 {
-		return errors.New("acl needs --src and --dst")
-	}
-	if err := validateSelectors(append(append([]string{}, a.Src...), a.Dst...)); err != nil {
+	if err := a.validate(); err != nil {
 		return err
 	}
 	return s.mutate(func() error { s.ACLs = append(s.ACLs, a); return nil })
@@ -420,15 +448,41 @@ func (s *State) ClearACLs() error {
 // may reach the control node (that is the control channel). A full mesh is
 // the rule "* <-> *".
 func (s *State) Allowed(a, b *netmap.Node) bool {
+	ok, _ := s.Access(a, b)
+	return ok
+}
+
+// Access reports whether a and b may have an SA and, if only some services
+// are allowed, which: ports.To are what a may open on b, ports.From what b
+// may open on a. A rule without ports between the pair (either way), or
+// either side being the control node, allows everything (ports == nil).
+func (s *State) Access(a, b *netmap.Node) (bool, *netmap.PortRules) {
 	if a.Name == s.Control || b.Name == s.Control {
-		return true
+		return true, nil
 	}
+	var to, from []string
 	for _, r := range s.ACLs {
-		if (s.anyMatch(r.Src, a) && s.anyMatch(r.Dst, b)) || (s.anyMatch(r.Src, b) && s.anyMatch(r.Dst, a)) {
-			return true
+		ab := s.anyMatch(r.Src, a) && s.anyMatch(r.Dst, b)
+		ba := s.anyMatch(r.Src, b) && s.anyMatch(r.Dst, a)
+		if !ab && !ba {
+			continue
+		}
+		if len(r.Ports) == 0 {
+			return true, nil
+		}
+		if ab {
+			to = append(to, r.Ports...)
+		}
+		if ba {
+			from = append(from, r.Ports...)
 		}
 	}
-	return false
+	if len(to)+len(from) == 0 {
+		return false, nil
+	}
+	to, _ = netmap.NormPorts(to)
+	from, _ = netmap.NormPorts(from)
+	return true, &netmap.PortRules{To: to, From: from}
 }
 
 // NetMapFor builds the ACL-filtered netmap for one node.
@@ -441,17 +495,22 @@ func (s *State) NetMapFor(name string) (*netmap.NetMap, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &netmap.NetMap{Version: s.Version, Self: *self, CAPEM: string(ca), OverlayCIDR: s.CIDR}
+	m := &netmap.NetMap{Version: s.Version, Self: *self, CAPEM: string(ca), OverlayCIDR: s.CIDR, CRLPEM: s.CRLPEM()}
 	if c, ok := s.Nodes[s.Control]; ok {
 		m.ControlOverlayIP = c.OverlayIP
 	}
 	for _, pn := range s.SortedNames() {
 		p := s.Nodes[pn]
-		if pn == name || !s.Allowed(self, p) {
+		if pn == name {
+			continue
+		}
+		ok, ports := s.Access(self, p)
+		if !ok {
 			continue
 		}
 		peer := *p
 		peer.CertPEM = "" // peers are authenticated via the CA, not pinned certs
+		peer.Ports = ports
 		m.Peers = append(m.Peers, peer)
 	}
 	return m, m.Validate()

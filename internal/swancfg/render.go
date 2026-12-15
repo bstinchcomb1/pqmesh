@@ -177,6 +177,27 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 		id := strconv.FormatUint(uint64(o.IfID), 10)
 		child.Set("if_id_in", id).Set("if_id_out", id)
 	}
+	children := vici.NewMessage()
+	if peer.Ports == nil {
+		children.Set("mesh", child)
+	} else {
+		// Only some services: one CHILD_SA per direction and protocol whose
+		// traffic selectors carry the ports, so each IPsec stack enforces
+		// them on both ends (libipsec and the kernel check inbound packets
+		// against the SA's selectors). A drop policy for the rest of the
+		// pair keeps anything else from leaving in the clear in kernel mode;
+		// the port-specific policies are more specific and win.
+		for _, c := range PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports) {
+			cc := child.Clone().Set("local_ts", c.Local).Set("remote_ts", c.Remote)
+			children.Set(c.Name, cc)
+		}
+		children.Set("deny", vici.NewMessage().
+			Set("mode", "drop").
+			Set("esp_proposals", cnsa2.ESPProposals).
+			Set("local_ts", []string{hostPrefix(m.Self.OverlayIP)}).
+			Set("remote_ts", []string{hostPrefix(peer.OverlayIP)}).
+			Set("start_action", "trap"))
+	}
 
 	// pqmesh always speaks IKE "NAT-T style" (RFC 7296 2.23: non-ESP marker,
 	// from the first message) between the nodes' NAT-T ports. Both ends of
@@ -213,8 +234,73 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 	}
 	c.Set("local-1", local).
 		Set("remote-1", remote).
-		Set("children", vici.NewMessage().Set("mesh", child))
+		Set("children", children)
 	return c
+}
+
+// FirstChild names the CHILD_SA to initiate to bring a peer's tunnel up.
+func FirstChild(m *netmap.NetMap, peer netmap.Node) string {
+	if peer.Ports != nil {
+		if c := PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports); len(c) > 0 {
+			return c[0].Name
+		}
+	}
+	return "mesh"
+}
+
+// PortChild is one service-specific CHILD_SA.
+type PortChild struct {
+	Name          string
+	Local, Remote []string
+}
+
+// PortChildren turns port rules into CHILD_SA traffic selectors: "to-tcp"
+// carries this node's connections to the peer's TCP services, "from-udp"
+// the peer's connections to this node's UDP services, and so on. ICMP has no
+// ports, so it gets one child ("icmp") whichever side may send it.
+func PortChildren(self, peer netip.Addr, r *netmap.PortRules) []PortChild {
+	ts := func(a netip.Addr, p netmap.PortSpec, ports bool) string {
+		switch {
+		case !ports || p.AllPorts():
+			return fmt.Sprintf("%s[%d]", hostPrefix(a), p.ProtoNum())
+		case p.From == p.To:
+			return fmt.Sprintf("%s[%d/%d]", hostPrefix(a), p.ProtoNum(), p.From)
+		default:
+			return fmt.Sprintf("%s[%d/%d-%d]", hostPrefix(a), p.ProtoNum(), p.From, p.To)
+		}
+	}
+	group := func(specs []string) map[string][]netmap.PortSpec {
+		g := map[string][]netmap.PortSpec{}
+		for _, s := range specs {
+			if p, err := netmap.ParsePortSpec(s); err == nil {
+				g[p.Proto] = append(g[p.Proto], p)
+			}
+		}
+		return g
+	}
+	to, from := group(r.To), group(r.From)
+	var out []PortChild
+	if len(to["icmp"])+len(from["icmp"]) > 0 {
+		icmp := netmap.PortSpec{Proto: "icmp", To: 65535}
+		out = append(out, PortChild{Name: "icmp", Local: []string{ts(self, icmp, false)}, Remote: []string{ts(peer, icmp, false)}})
+	}
+	for _, proto := range []string{"tcp", "udp"} {
+		if ps := to[proto]; len(ps) > 0 { // services on the peer: this node connects out
+			c := PortChild{Name: "to-" + proto, Local: []string{ts(self, ps[0], false)}}
+			for _, p := range ps {
+				c.Remote = append(c.Remote, ts(peer, p, true))
+			}
+			out = append(out, c)
+		}
+		if ps := from[proto]; len(ps) > 0 { // services on this node: the peer connects in
+			c := PortChild{Name: "from-" + proto, Remote: []string{ts(peer, ps[0], false)}}
+			for _, p := range ps {
+				c.Local = append(c.Local, ts(self, p, true))
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // Conns renders every peer connection keyed by connection name.

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -38,6 +39,10 @@ type Agent struct {
 
 	// dial backoff per kept-up connection (EnsureUp)
 	dials map[string]*dialState
+	// childSig: per connection, a fingerprint of its CHILD_SA selectors as
+	// last applied (persisted next to the key, so a restarted agent still
+	// notices an access-rule change).
+	childSig map[string]string
 }
 
 type dialState struct {
@@ -82,6 +87,11 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 	if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509").Set("flag", "CA").Set("data", m.CAPEM)); err != nil {
 		return fmt.Errorf("load-cert CA: %w", err)
 	}
+	if m.CRLPEM != "" { // charon's revocation plugin checks peers against it
+		if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509_CRL").Set("data", m.CRLPEM)); err != nil {
+			return fmt.Errorf("load-cert CRL: %w", err)
+		}
+	}
 
 	want := swancfg.Conns(m, a.Opts)
 	names := make([]string, 0, len(want))
@@ -89,6 +99,10 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	// Close CHILD_SAs the new configuration no longer allows before loading
+	// it: closing an SA removes its routes, and doing that after the new
+	// trap policies are in place would remove theirs too.
+	a.closeStaleChildren(c, want)
 	for _, name := range names {
 		if _, err := c.Command("load-conn", vici.NewMessage().Set(name, want[name])); err != nil {
 			return fmt.Errorf("load-conn %s: %w", name, err)
@@ -145,9 +159,11 @@ func (a *Agent) Missing(m *netmap.NetMap) ([]string, error) {
 // returns the connections it started.
 func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 	var want []string
+	child := map[string]string{}
 	for _, p := range m.SortedPeers() {
 		if swancfg.KeptUp(m, p, a.Opts) {
 			want = append(want, swancfg.ConnName(p.Name))
+			child[swancfg.ConnName(p.Name)] = swancfg.FirstChild(m, p)
 		}
 	}
 	if len(want) == 0 {
@@ -193,7 +209,7 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 		}
 		ds.next = now.Add(ds.delay)
 		// timeout -1: return at once, charon carries on (and retries).
-		if _, err := c.Command("initiate", vici.NewMessage().Set("child", "mesh").Set("ike", name).
+		if _, err := c.Command("initiate", vici.NewMessage().Set("child", child[name]).Set("ike", name).
 			Set("timeout", "-1").Set("init-limits", "no")); err != nil {
 			return started, fmt.Errorf("initiate %s: %w", name, err)
 		}
@@ -318,6 +334,9 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 	q.Set("wait", strconv.Itoa(int(wait/time.Second)))
 	q.Set("ca", netmap.PEMHash(m.CAPEM))
 	q.Set("cert", netmap.PEMHash(m.Self.CertPEM))
+	if m.CRLPEM != "" {
+		q.Set("crl", netmap.PEMHash(m.CRLPEM))
+	}
 	u := controlURL(m, port, "/v1/netmap?"+q.Encode())
 	ctx, cancel := context.WithTimeout(ctx, wait+30*time.Second)
 	defer cancel()
@@ -363,7 +382,13 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 			return nil, fmt.Errorf("control sent a new certificate for this node: %w; refusing", err)
 		}
 	}
-	nm.CASHA384 = ""
+	if nm.CRLPEM == "" && nm.CRLSHA384 != "" { // compact: the CRL we already hold
+		if m.CRLPEM == "" || nm.CRLSHA384 != netmap.PEMHash(m.CRLPEM) {
+			return nil, fmt.Errorf("control left out a CRL this node does not hold")
+		}
+		nm.CRLPEM = m.CRLPEM
+	}
+	nm.CASHA384, nm.CRLSHA384 = "", ""
 	return &nm, nm.Validate()
 }
 
@@ -436,4 +461,77 @@ func (a *Agent) Status(m *netmap.NetMap) ([]PeerStatus, error) {
 		out = append(out, ps)
 	}
 	return out, nil
+}
+
+// childSignature fingerprints a connection's children: names, selectors and
+// mode.
+func childSignature(conn *vici.Message) string {
+	var b strings.Builder
+	if ch := conn.Sub("children"); ch != nil {
+		for _, k := range ch.Keys() {
+			c := ch.Sub(k)
+			fmt.Fprintf(&b, "%s|%s|%s|%s;", k, c.Str("mode"), strings.Join(c.List("local_ts"), ","), strings.Join(c.List("remote_ts"), ","))
+		}
+	}
+	return b.String()
+}
+
+func (a *Agent) sigPath() string { return filepath.Join(filepath.Dir(a.KeyPath), "children.json") }
+
+// closeStaleChildren closes CHILD_SAs whose access no longer matches the
+// configuration: a child that no longer exists, or every child of a
+// connection whose selectors changed (an access rule gained or lost
+// services). Established CHILD_SAs keep their selectors through rekeys, so
+// without this a narrowed rule would only take effect at the next
+// re-authentication. Closed children come back on demand (trap) or at once
+// (kept-up), with the new selectors.
+func (a *Agent) closeStaleChildren(c *vici.Client, want map[string]*vici.Message) {
+	if a.childSig == nil {
+		a.childSig = map[string]string{}
+		if b, err := os.ReadFile(a.sigPath()); err == nil {
+			_ = json.Unmarshal(b, &a.childSig)
+		}
+	}
+	changed := map[string]bool{}
+	for name, conn := range want {
+		sig := childSignature(conn)
+		if old, ok := a.childSig[name]; ok && old != sig {
+			changed[name] = true
+		}
+		a.childSig[name] = sig
+	}
+	for name := range a.childSig {
+		if want[name] == nil {
+			delete(a.childSig, name)
+		}
+	}
+	if b, err := json.Marshal(a.childSig); err == nil {
+		_ = os.WriteFile(a.sigPath(), b, 0o600)
+	}
+	evs, err := c.Streamed("list-sas", "list-sa", vici.NewMessage().Set("noblock", "yes"))
+	if err != nil {
+		return
+	}
+	for _, ev := range evs {
+		for _, conn := range ev.Keys() {
+			w := want[conn]
+			ch := ev.Sub(conn).Sub("child-sas")
+			if w == nil || ch == nil {
+				continue
+			}
+			names := w.Sub("children")
+			for _, k := range ch.Keys() {
+				cs := ch.Sub(k)
+				if !changed[conn] && names != nil && names.Sub(cs.Str("name")) != nil {
+					continue
+				}
+				if id := cs.Str("uniqueid"); id != "" {
+					// wait for the delete to finish (or 5 s): its routes go
+					// with it, and must be gone before the new config loads
+					_, _ = c.Command("terminate", vici.NewMessage().Set("child-id", id).Set("timeout", "5000"))
+					a.log().Info("closed CHILD_SA after an access change", "conn", conn, "child", cs.Str("name"))
+				}
+			}
+		}
+	}
 }

@@ -228,6 +228,12 @@ func (s *Server) netmap(w http.ResponseWriter, r *http.Request) {
 	if h := q.Get("cert"); h != "" && h == netmap.PEMHash(m.Self.CertPEM) {
 		m.Self.CertPEM = ""
 	}
+	if m.CRLPEM != "" {
+		m.CRLSHA384 = netmap.PEMHash(m.CRLPEM)
+		if h := q.Get("crl"); h != "" && h == m.CRLSHA384 {
+			m.CRLPEM = ""
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("ETag", etag(m.Version))
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

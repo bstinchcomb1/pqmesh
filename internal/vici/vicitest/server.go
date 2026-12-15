@@ -27,7 +27,9 @@ type Server struct {
 	Keys  int
 	CAs   int
 	Calls []string
-	ln    net.Listener
+	// Terminated lists the CHILD_SA unique IDs closed with terminate child-id.
+	Terminated []string
+	ln         net.Listener
 }
 
 // New starts a fake server on a temporary unix socket.
@@ -103,6 +105,10 @@ func (s *Server) handle(c net.Conn) {
 			case "unload-conn":
 				delete(s.Conns, msg.Str("name"))
 			case "terminate":
+				if id := msg.Str("child-id"); id != "" {
+					s.Terminated = append(s.Terminated, id)
+					break
+				}
 				if s.SAs[msg.Str("ike")] == nil {
 					resp = vici.NewMessage().Set("success", "no").Set("errmsg", "no matching SAs")
 				}

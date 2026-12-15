@@ -266,7 +266,10 @@ func TestServerLongPollAndCompactNetmap(t *testing.T) {
 		_ = st.AddACL(ACL{Src: []string{"*"}, Dst: []string{"*"}})
 	}()
 	t0 = time.Now()
-	q := "&ca=" + netmap.PEMHash(m.CAPEM) + "&cert=" + netmap.PEMHash(m.Self.CertPEM)
+	if m.CRLPEM == "" {
+		t.Fatal("full netmap has no CRL")
+	}
+	q := "&ca=" + netmap.PEMHash(m.CAPEM) + "&cert=" + netmap.PEMHash(m.Self.CertPEM) + "&crl=" + netmap.PEMHash(m.CRLPEM)
 	w = get("/v1/netmap?known="+v+"&wait=30"+q, "Accept-Encoding", "gzip")
 	if w.Code != http.StatusOK || time.Since(t0) > 5*time.Second {
 		t.Fatalf("change not delivered promptly: %d after %s", w.Code, time.Since(t0))
@@ -283,14 +286,14 @@ func TestServerLongPollAndCompactNetmap(t *testing.T) {
 	if err := json.NewDecoder(zr).Decode(&c); err != nil {
 		t.Fatal(err)
 	}
-	if c.Version == m.Version || c.CAPEM != "" || c.Self.CertPEM != "" || c.CASHA384 != netmap.PEMHash(m.CAPEM) {
+	if c.Version == m.Version || c.CAPEM != "" || c.Self.CertPEM != "" || c.CRLPEM != "" || c.CASHA384 != netmap.PEMHash(m.CAPEM) || c.CRLSHA384 != netmap.PEMHash(m.CRLPEM) {
 		t.Fatalf("compact netmap: v%d ca=%d cert=%d hash ok=%v", c.Version, len(c.CAPEM), len(c.Self.CertPEM), c.CASHA384 == netmap.PEMHash(m.CAPEM))
 	}
 	t.Logf("full netmap %d bytes; compact+gzip update %d bytes", full.Body.Len(), compact)
 
 	// A wrong fingerprint gets the full PEMs (the agent then refuses a CA change).
 	w = get("/v1/netmap?ca=00&cert=00")
-	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || c.CAPEM == "" || c.Self.CertPEM == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || c.CAPEM == "" || c.Self.CertPEM == "" || c.CRLPEM == "" {
 		t.Fatalf("mismatched fingerprints must get full PEMs: %v", err)
 	}
 }

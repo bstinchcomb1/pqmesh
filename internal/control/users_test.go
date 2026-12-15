@@ -325,3 +325,48 @@ func TestAdminMembershipAPI(t *testing.T) {
 		t.Fatalf("audit: %s", w.Body)
 	}
 }
+
+// Port-specific rules: one-way, per service; a rule without ports wins.
+func TestPortRules(t *testing.T) {
+	s := mesh(t)
+	if err := s.AddACL(ACL{Src: []string{"tag:opengear"}, Dst: []string{"srv-1"}, Ports: []string{"tcp/22", "bogus"}}); err == nil {
+		t.Fatal("bad port accepted")
+	}
+	if err := s.AddACL(ACL{Src: []string{"alice-laptop"}, Dst: []string{"tag:opengear"}, Ports: []string{"tcp/443", "TCP/22", "icmp"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddACL(ACL{Src: []string{"og-1"}, Dst: []string{"srv-1"}, Ports: []string{"udp/514"}}); err != nil {
+		t.Fatal(err)
+	}
+	ok, p := s.Access(s.Nodes["alice-laptop"], s.Nodes["og-1"])
+	if !ok || p == nil || strings.Join(p.To, ",") != "icmp,tcp/22,tcp/443" || len(p.From) != 0 {
+		t.Fatalf("alice -> og-1: %v %+v", ok, p)
+	}
+	ok, p = s.Access(s.Nodes["og-1"], s.Nodes["alice-laptop"])
+	if !ok || p == nil || len(p.To) != 0 || strings.Join(p.From, ",") != "icmp,tcp/22,tcp/443" {
+		t.Fatalf("og-1 sees alice: %v %+v", ok, p)
+	}
+	m, _ := s.NetMapFor("og-1")
+	for _, peer := range m.Peers {
+		switch peer.Name {
+		case "control":
+			if peer.Ports != nil {
+				t.Fatal("control must be unrestricted")
+			}
+		case "srv-1":
+			if peer.Ports == nil || strings.Join(peer.Ports.To, ",") != "udp/514" {
+				t.Fatalf("og-1 -> srv-1: %+v", peer.Ports)
+			}
+		}
+	}
+	if ok, _ := s.Access(s.Nodes["bob-laptop"], s.Nodes["og-1"]); ok {
+		t.Fatal("bob has no rule")
+	}
+	// a rule without ports between the pair overrides the service rules
+	if err := s.AddACL(ACL{Src: []string{"og-1"}, Dst: []string{"alice-laptop"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, p := s.Access(s.Nodes["alice-laptop"], s.Nodes["og-1"]); !ok || p != nil {
+		t.Fatalf("full rule: %v %+v", ok, p)
+	}
+}

@@ -40,6 +40,9 @@ type Node struct {
 	CertPEM string `json:"cert_pem,omitempty"`
 	// Tags drive ACLs (e.g. "tag:opengear", "tag:server").
 	Tags []string `json:"tags,omitempty"`
+	// Ports, in a peer entry, restricts traffic with that peer to these
+	// services; nil allows everything.
+	Ports *PortRules `json:"ports,omitempty"`
 }
 
 // NetMap is what a node receives from the control server.
@@ -53,6 +56,11 @@ type NetMap struct {
 	// bytes, which keeps netmap updates to about a kilobyte on metered links
 	// (an ML-DSA-87 certificate is ~10 KB of PEM).
 	CASHA384 string `json:"ca_sha384,omitempty"`
+	// CRLPEM is the CA's current certificate revocation list (ML-DSA-87
+	// signed). Omitted, like CAPEM, when the agent already holds it
+	// (CRLSHA384 names it).
+	CRLPEM    string `json:"crl_pem,omitempty"`
+	CRLSHA384 string `json:"crl_sha384,omitempty"`
 	// ControlOverlayIP is where the control API listens (inside the mesh).
 	ControlOverlayIP netip.Addr `json:"control_overlay_ip"`
 	// OverlayCIDR is the whole overlay range (anti-spoofing scope).
@@ -83,6 +91,11 @@ func (m *NetMap) Validate() error {
 		seenIP[n.OverlayIP] = n.Name
 		if n.Subject == "" {
 			return fmt.Errorf("netmap: node %q has no certificate subject", n.Name)
+		}
+		if n.Ports != nil {
+			if err := n.Ports.validate(); err != nil {
+				return fmt.Errorf("netmap: peer %q: %w", n.Name, err)
+			}
 		}
 	}
 	if m.CAPEM == "" {

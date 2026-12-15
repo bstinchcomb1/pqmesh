@@ -133,6 +133,29 @@ func TestFetchLongPollCompact(t *testing.T) {
 		t.Fatalf("compact netmap: %+v, %v", got, err)
 	}
 
+	// the CRL: sent in full when new, left out (by hash) when the agent has it
+	next.CRLPEM = "CRL1"
+	got, err = Fetch(context.Background(), m, port, time.Second)
+	if err != nil || got.CRLPEM != "CRL1" || got.CRLSHA384 != "" {
+		t.Fatalf("new CRL: %+v %v", got, err)
+	}
+	m.CRLPEM = "CRL1"
+	next.CRLPEM, next.CRLSHA384 = "", netmap.PEMHash("CRL1")
+	serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("crl") != netmap.PEMHash("CRL1") {
+			t.Errorf("agent did not name its CRL: %s", r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(next)
+	}
+	if got, err = Fetch(context.Background(), m, port, time.Second); err != nil || got.CRLPEM != "CRL1" {
+		t.Fatalf("compact CRL: %+v %v", got, err)
+	}
+	next.CRLSHA384 = netmap.PEMHash("CRL2")
+	if _, err := Fetch(context.Background(), m, port, time.Second); err == nil {
+		t.Fatal("accepted a compact netmap naming a CRL the agent does not hold")
+	}
+	next.CRLSHA384 = ""
+
 	next.CASHA384 = netmap.PEMHash("OTHER CA")
 	if _, err := Fetch(context.Background(), m, port, time.Second); err == nil || !strings.Contains(err.Error(), "different CA") {
 		t.Fatalf("CA change accepted: %v", err)
@@ -170,5 +193,47 @@ func TestEnsureUpDialsKeptUpPeers(t *testing.T) {
 	_, _ = a.EnsureUp(m)
 	if a.dials["pqmesh-srv"] != nil {
 		t.Fatal("backoff not reset once established")
+	}
+}
+
+// An access change closes the CHILD_SAs it affects, so a narrowed rule takes
+// effect at once instead of at the next re-authentication; untouched peers
+// keep their SAs. The record survives an agent restart.
+func TestAccessChangeClosesStaleChildren(t *testing.T) {
+	a, s := newAgent(t)
+	m := nm("a", "b")
+	if err := a.Apply(m); err != nil {
+		t.Fatal(err)
+	}
+	child := func(name, id string) *vici.Message {
+		return vici.NewMessage().Set("name", name).Set("uniqueid", id)
+	}
+	s.SAs["pqmesh-a"] = vici.NewMessage().Set("state", "ESTABLISHED").
+		Set("child-sas", vici.NewMessage().Set("mesh-1", child("mesh", "1")))
+	s.SAs["pqmesh-b"] = vici.NewMessage().Set("state", "ESTABLISHED").
+		Set("child-sas", vici.NewMessage().Set("mesh-2", child("mesh", "2")))
+	// a is narrowed to tcp/22: its "mesh" child is stale
+	m.Peers[0].Ports = &netmap.PortRules{To: []string{"tcp/22"}}
+	m.Version++
+	if err := a.Apply(m); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Terminated, []string{"1"}) {
+		t.Fatalf("terminated %v, want only a's child 1", s.Terminated)
+	}
+	// a restarted agent with a different rule set for a: closes its to-tcp child
+	s.SAs["pqmesh-a"] = vici.NewMessage().Set("state", "ESTABLISHED").
+		Set("child-sas", vici.NewMessage().Set("to-tcp-3", child("to-tcp", "3")))
+	b := &Agent{VICI: s.URI, KeyPath: a.KeyPath}
+	m.Peers[0].Ports = &netmap.PortRules{To: []string{"tcp/22", "tcp/443"}}
+	if err := b.Apply(m); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Terminated, []string{"1", "3"}) {
+		t.Fatalf("after restart: terminated %v", s.Terminated)
+	}
+	// re-applying the same netmap closes nothing
+	if err := b.Apply(m); err != nil || len(s.Terminated) != 2 {
+		t.Fatalf("idempotent apply: %v %v", s.Terminated, err)
 	}
 }

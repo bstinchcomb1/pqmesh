@@ -48,7 +48,14 @@ user groups
 .BI group: g\fR,
 or
 .BR * ).
-Rules apply both ways and take effect on every device within seconds.
+A rule without services applies both ways; a rule with services
+(tcp/22, udp/161, icmp...) lets its source open only those on its destination,
+enforced by IPsec traffic selectors.
+Rules take effect on every device within seconds.
+.SH REVOCATION
+Removing a device revokes its certificates.
+The CA's ML\-DSA\-87 signed CRL reaches every device in its netmap, and charon
+refuses revoked certificates.
 .SH SEE ALSO
 .BR pqmesh-control (8),
 .BR pqmeshd (8),
