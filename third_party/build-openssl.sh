@@ -42,7 +42,9 @@ fetch "$OPENSSL_FIPS_TAG" "$OPENSSL_FIPS_COMMIT" fips
 DESTDIR="${DESTDIR:-}"
 TARGET=()
 case "${CROSS:-}" in
-  "") ;;
+  "") # A native armhf build (e.g. a Docker arm/v7 image under QEMU, where uname
+      # may say armv8l) must not let Configure pick an -march without an FPU.
+      if [ "$(dpkg --print-architecture 2>/dev/null)" = armhf ]; then TARGET=(linux-armv4); fi ;;
   arm-linux-gnueabihf) TARGET=(linux-armv4 "--cross-compile-prefix=$CROSS-") ;;  # toolchain default: armv7-a + VFPv3-D16, hard float
   aarch64-linux-gnu)   TARGET=(linux-aarch64 "--cross-compile-prefix=$CROSS-") ;;
   *) echo "unsupported CROSS=$CROSS" >&2; exit 1 ;;
