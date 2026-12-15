@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The pqmesh Authors
+
+// Package swancfg turns a NetMap into strongSwan configuration: VICI
+// load-conn messages for the agent, and an equivalent swanctl.conf for humans
+// and auditors. All algorithm choices come from package cnsa2.
+package swancfg
+
+import (
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bstinchcomb1/pqmesh/internal/cnsa2"
+	"github.com/bstinchcomb1/pqmesh/internal/netmap"
+	"github.com/bstinchcomb1/pqmesh/internal/vici"
+)
+
+// ConnPrefix marks connections owned by pqmesh; anything else in charon is
+// left alone (useful when an operator runs other tunnels on the same host).
+const ConnPrefix = "pqmesh-"
+
+// Options tweak rendering.
+type Options struct {
+	// StartAction for mesh children: "trap" (on-demand, default) or "start".
+	StartAction string
+	// ReauthTime replaces IKE SA rekeying (see docs/COMPLIANCE.md: a
+	// reauthentication re-runs IKE_SA_INIT + IKE_INTERMEDIATE, so every IKE SA
+	// is keyed exactly as the CNSA 2.0 IPsec profile requires).
+	ReauthTime string
+	// ChildRekeyTime for ESP SAs (CREATE_CHILD_SA with ML-KEM-1024 PFS).
+	ChildRekeyTime string
+	// IfID, when non-zero, binds SAs/policies to an XFRM interface (route-based).
+	IfID uint32
+	// KeepUp selects peers (node name, tag:<t>, or *) whose tunnels this node
+	// dials out to and keeps established instead of waiting for traffic: it
+	// redials at once after a dead-peer timeout or a close, and keeps retrying
+	// through an outage. Nodes behind carrier-grade NAT (cellular backhaul)
+	// need this, because nobody can dial in to them. The tunnel to the control
+	// node is always kept up from every other node.
+	KeepUp []string
+	// DPDDelay is how long a tunnel may stay silent before charon probes the
+	// peer (dead-peer detection). Each idle probe is a ~90-byte exchange; on a
+	// metered link a longer delay trades detection time for data. Default 30s.
+	DPDDelay string
+}
+
+func (o *Options) defaults() {
+	if o.StartAction == "" {
+		o.StartAction = "trap"
+	}
+	if o.ReauthTime == "" {
+		o.ReauthTime = "4h"
+	}
+	if o.ChildRekeyTime == "" {
+		o.ChildRekeyTime = "1h"
+	}
+	if o.DPDDelay == "" {
+		o.DPDDelay = "30s"
+	}
+}
+
+// ConnName returns the connection name for a peer.
+func ConnName(peer string) string { return ConnPrefix + peer }
+
+func hostPrefix(a netip.Addr) string {
+	return netip.PrefixFrom(a, a.BitLen()).String()
+}
+
+// DefaultNATTPort is used when a node does not announce its own IKE port.
+const DefaultNATTPort = 4500
+
+func natt(n netmap.Node) int {
+	if n.IKEPort != 0 {
+		return n.IKEPort
+	}
+	return DefaultNATTPort
+}
+
+func remoteAddrs(n netmap.Node) (addrs []string, port int) {
+	port = natt(n)
+	for _, e := range n.Endpoints {
+		if ap, err := netip.ParseAddrPort(e); err == nil {
+			addrs = append(addrs, ap.Addr().String())
+			port = int(ap.Port())
+			continue
+		}
+		addrs = append(addrs, e)
+	}
+	// Known endpoints come first: charon dials the first one. %any last lets
+	// the peer connect from any source address as well, which is what a node
+	// behind carrier-grade NAT (5G/LTE) or after a failover looks like; charon
+	// otherwise refuses IKE_SA_INIT from addresses not listed here. Identity is
+	// still proven by the ML-DSA-87 certificate under the pinned CA.
+	addrs = append(addrs, "%any")
+	return addrs, port
+}
+
+// KeptUp reports whether this node dials out to peer and keeps the tunnel
+// established (see Options.KeepUp). A peer with no known endpoint cannot be
+// dialled and is never kept up.
+func KeptUp(m *netmap.NetMap, peer netmap.Node, o Options) bool {
+	if len(peer.Endpoints) == 0 {
+		return false
+	}
+	if m.ControlOverlayIP.IsValid() && peer.OverlayIP == m.ControlOverlayIP && m.Self.OverlayIP != m.ControlOverlayIP {
+		return true
+	}
+	for _, sel := range o.KeepUp {
+		switch {
+		case sel == "*" || sel == peer.Name:
+			return true
+		case strings.HasPrefix(sel, "tag:"):
+			for _, t := range peer.Tags {
+				if t == sel {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Conn builds the VICI load-conn body for one peer.
+func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
+	o.defaults()
+	raddrs, rport := remoteAddrs(peer)
+	keep := KeptUp(m, peer, o)
+
+	local := vici.NewMessage().
+		Set("auth", "pubkey").
+		Set("certs", []string{m.Self.CertPEM}).
+		Set("id", m.Self.Subject)
+	remote := vici.NewMessage().
+		Set("auth", cnsa2.AuthConstraint).
+		Set("id", peer.Subject).
+		Set("cacerts", []string{m.CAPEM})
+
+	rts := []string{hostPrefix(peer.OverlayIP)}
+	for _, r := range peer.Routes {
+		rts = append(rts, r.String())
+	}
+	lts := []string{hostPrefix(m.Self.OverlayIP)}
+	for _, r := range m.Self.Routes {
+		lts = append(lts, r.String())
+	}
+
+	child := vici.NewMessage().
+		Set("mode", "tunnel").
+		Set("local_ts", lts).
+		Set("remote_ts", rts).
+		Set("esp_proposals", cnsa2.ESPProposals).
+		Set("rekey_time", o.ChildRekeyTime).
+		// Rekey long before the 32-bit ESP sequence number can wrap: at
+		// 10 Gbit/s of 1400-byte packets that is ~80 minutes (no ESN; libipsec
+		// does not support it).
+		Set("rekey_packets", "2147483648")
+	if keep {
+		// Always-on: trap policies (nothing leaks while the tunnel is down),
+		// and charon redials at once after a dead-peer timeout or a close.
+		// The agent makes the first dial (agent.EnsureUp): a start_action of
+		// "start" would make charon tear the SA down whenever the connection
+		// is reloaded with a change (a renewed certificate, a peer's new
+		// endpoint) and dial again.
+		child.Set("start_action", "trap").
+			Set("dpd_action", "restart").
+			Set("close_action", "start")
+	} else {
+		child.Set("start_action", o.StartAction).
+			Set("dpd_action", "trap").
+			Set("close_action", "trap")
+	}
+	if o.IfID != 0 {
+		id := strconv.FormatUint(uint64(o.IfID), 10)
+		child.Set("if_id_in", id).Set("if_id_out", id)
+	}
+
+	// pqmesh always speaks IKE "NAT-T style" (RFC 7296 2.23: non-ESP marker,
+	// from the first message) between the nodes' NAT-T ports. Both ends of
+	// every connection therefore agree on the ports, which keeps custom ports
+	// (an Opengear appliance whose own IPsec owns 500/4500) working in both
+	// directions, and means only one UDP port has to be open per node.
+	c := vici.NewMessage().
+		Set("version", "2").
+		Set("local_addrs", []string{"%any"}).
+		Set("local_port", strconv.Itoa(natt(m.Self))).
+		Set("remote_addrs", raddrs).
+		Set("remote_port", strconv.Itoa(rport))
+	// The side that keeps a tunnel up re-authenticates first (other side 30
+	// min later; each fires up to over_time early). The re-authenticating side
+	// becomes the new IKE_SA's initiator, and only the initiator can move the
+	// SA with MOBIKE: an appliance behind carrier NAT must stay the initiator
+	// to follow its own address changes and NAT re-mappings.
+	reauth := o.ReauthTime
+	if d, err := time.ParseDuration(o.ReauthTime); err == nil && !keep {
+		reauth = strconv.Itoa(int((d+30*time.Minute)/time.Second)) + "s"
+	}
+	c.Set("proposals", cnsa2.IKEProposals).
+		Set("fragmentation", "yes").
+		Set("mobike", "yes").
+		Set("unique", "replace").
+		Set("rekey_time", "0").
+		Set("reauth_time", reauth).
+		Set("over_time", "10m").
+		Set("dpd_delay", o.DPDDelay).
+		Set("send_certreq", "yes").
+		Set("send_cert", "always")
+	if keep {
+		c.Set("keyingtries", "0") // retry until the link comes back
+	}
+	c.Set("local-1", local).
+		Set("remote-1", remote).
+		Set("children", vici.NewMessage().Set("mesh", child))
+	return c
+}
+
+// Conns renders every peer connection keyed by connection name.
+func Conns(m *netmap.NetMap, o Options) map[string]*vici.Message {
+	out := map[string]*vici.Message{}
+	for _, p := range m.SortedPeers() {
+		out[ConnName(p.Name)] = Conn(m, p, o)
+	}
+	return out
+}
+
+// SwanctlConf renders an equivalent swanctl.conf. Certificates are
+// referenced by file name (written next to it by the caller).
+func SwanctlConf(m *netmap.NetMap, o Options) string {
+	var b strings.Builder
+	b.WriteString("# Generated by pqmesh. Do not edit: the agent overwrites this file.\n")
+	b.WriteString("# Profile: CNSA 2.0 (draft-guthrie-cnsa2-ipsec-profile)\n")
+	b.WriteString("connections {\n")
+	conns := Conns(m, o)
+	names := make([]string, 0, len(conns))
+	for n := range conns {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		fmt.Fprintf(&b, "  %s {\n", n)
+		writeSection(&b, conns[n], 2)
+		b.WriteString("  }\n")
+	}
+	b.WriteString("}\n")
+	return b.String()
+}
+
+func writeSection(b *strings.Builder, m *vici.Message, ind int) {
+	pad := strings.Repeat("  ", ind)
+	for _, k := range m.Keys() {
+		v, _ := m.Get(k)
+		key := k
+		if strings.HasSuffix(k, "-1") { // local-1 -> local
+			key = strings.TrimSuffix(k, "-1")
+		}
+		switch t := v.(type) {
+		case string:
+			fmt.Fprintf(b, "%s%s = %s\n", pad, key, quote(t))
+		case []string:
+			switch k {
+			case "certs":
+				fmt.Fprintf(b, "%s%s = node.pem\n", pad, key)
+			case "cacerts":
+				fmt.Fprintf(b, "%s%s = ca.pem\n", pad, key)
+			default:
+				fmt.Fprintf(b, "%s%s = %s\n", pad, key, strings.Join(t, ","))
+			}
+		case *vici.Message:
+			if key == "id" || strings.Contains(key, " ") {
+				continue
+			}
+			fmt.Fprintf(b, "%s%s {\n", pad, key)
+			writeSection(b, t, ind+1)
+			fmt.Fprintf(b, "%s}\n", pad)
+		}
+	}
+}
+
+// quote wraps values containing swanctl.conf metacharacters (DNs etc.).
+func quote(v string) string {
+	if strings.ContainsAny(v, " ,=#{}\"") {
+		return strconv.Quote(v)
+	}
+	return v
+}

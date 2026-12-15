@@ -1,0 +1,24 @@
+== PKI (ML-DSA-87 via OpenSSL FIPS provider)
+initialised /tmp/pqmesh-lab/state: ML-DSA-87 root CA + control node "control" at 100.96.0.1
+control node files: /tmp/pqmesh-lab/state/self/{node.key,netmap.json}
+wrote /tmp/pqmesh-lab/node-a/node.key (ML-DSA-87, mode 0600) and /tmp/pqmesh-lab/node-a/node.csr; send the CSR to your control admin
+issued node-a overlay=100.96.0.2
+bundle: /tmp/pqmesh-lab/state/issued/node-a.netmap.json  (install on the node as /etc/pqmesh/netmap.json)
+wrote /tmp/pqmesh-lab/node-b/node.key (ML-DSA-87, mode 0600) and /tmp/pqmesh-lab/node-b/node.csr; send the CSR to your control admin
+issued node-b overlay=100.96.0.3
+bundle: /tmp/pqmesh-lab/state/issued/node-b.netmap.json  (install on the node as /etc/pqmesh/netmap.json)
+== network
+== charon
+== agents apply netmaps
+time=2026-12-14T16:02:21.205-05:00 level=INFO msg="applied netmap" version=3 self=control overlay=100.96.0.1 peers=2
+time=2026-12-14T16:02:21.219-05:00 level=INFO msg="applied netmap" version=3 self=node-a overlay=100.96.0.2 peers=2
+time=2026-12-14T16:02:21.232-05:00 level=INFO msg="applied netmap" version=3 self=node-b overlay=100.96.0.3 peers=2
+== control API (overlay only)
+== agents follow the control server (every 5s)
+== traffic (first packets trigger on-demand IKE via trap policies)
+   node-a -> 100.96.0.3 OK
+   node-a -> 100.96.0.1 OK
+   node-b -> 100.96.0.1 OK
+   node-b -> 100.96.0.2 OK
+== control API through the tunnel (node-b fetches its netmap)
+{"self":"node-b","version":3,"peers":["control","node-a"]}

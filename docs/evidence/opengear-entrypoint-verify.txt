@@ -1,0 +1,43 @@
+pqverify  host=vm  2026-12-14T21:04:39Z
+profile: CNSA 2.0 (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384) via OpenSSL FIPS provider
+
+[host/openssl]
+  PASS  fips-provider                      OpenSSL FIPS Provider 3.5.9 active (CMVP #5586)
+  PASS  no-other-providers                 only fips + base (encoders, no crypto) are active
+  PASS  fips-selftest                      module integrity MAC and power-up self-tests passed (/opt/pqmesh/openssl/ssl/fipsmodule.cnf)
+  PASS  non-approved-refused               non-approved X25519 refused (no default provider reachable)
+  PASS  ml-kem-1024                        ML-KEM-1024 provided by the FIPS provider
+  PASS  ml-dsa-87                          ML-DSA-87 provided by the FIPS provider
+[charon/process]
+  PASS  fips-module-mapped                 charon (pid 21194) has /opt/pqmesh/openssl/lib/ossl-modules/fips.so loaded
+  PASS  no-foreign-crypto-libs             only /opt/pqmesh/openssl/lib/libcrypto.so.3
+[charon]
+  PASS  version                            charon 6.2.0 on Linux 6.18.44-fc-v1607
+  PASS  plugins                            15 plugins, none with own crypto: charon nonce pem pkcs8 x509 openssl constraints revocation pubkey counters kernel-libipsec kernel-netlink socket-default vici updown
+  PASS  no-key-export                      no key-export plugin loaded
+  INFO  data-plane                         userspace ESP via libipsec (crypto in the openssl plugin / FIPS provider)
+  PASS  algorithm-provenance               all 82 registered algorithms are served by the openssl plugin (FIPS provider refuses non-approved ones at runtime)
+[config]
+  PASS  conn pqmesh-control                IKE aes256gcm16-prfsha384-ecp384-ke1_mlkem1024, ESP aes256gcm16-mlkem1024, ML-DSA-87 CA pinned, IKE reauth 14400s
+  PASS  conn pqmesh-node-a                 IKE aes256gcm16-prfsha384-ecp384-ke1_mlkem1024, ESP aes256gcm16-mlkem1024, ML-DSA-87 CA pinned, IKE reauth 14400s
+  PASS  conn pqmesh-node-b                 IKE aes256gcm16-prfsha384-ecp384-ke1_mlkem1024, ESP aes256gcm16-mlkem1024, ML-DSA-87 CA pinned, IKE reauth 14400s
+  PASS  conn pqmesh-og-cm8100              IKE aes256gcm16-prfsha384-ecp384-ke1_mlkem1024, ESP aes256gcm16-mlkem1024, ML-DSA-87 CA pinned, IKE reauth 14400s
+[live]
+  PASS  ike pqmesh-og-cm8100               O=pqmesh, CN=og-om2200 <-> O=pqmesh, CN=og-cm8100: AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384/KE1+ML_KEM_1024
+  PASS  child pqmesh-og-cm8100/mesh-8      TUNNEL ESP AES_GCM_16-256 [100.96.0.4/32] <-> [100.96.0.5/32]
+  PASS  ike pqmesh-node-a                  O=pqmesh, CN=og-om2200 <-> O=pqmesh, CN=node-a: AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384/KE1+ML_KEM_1024
+  PASS  child pqmesh-node-a/mesh-9         TUNNEL ESP AES_GCM_16-256 [100.96.0.4/32] <-> [100.96.0.2/32]
+  PASS  ike pqmesh-control                 O=pqmesh, CN=og-om2200 <-> O=pqmesh, CN=control: AES_GCM_16-256/PRF_HMAC_SHA2_384/ECP_384/KE1+ML_KEM_1024
+  PASS  child pqmesh-control/mesh-10       TUNNEL ESP AES_GCM_16-256 [100.96.0.4/32] <-> [100.96.0.1/32]
+  INFO  sas                                3 IKE SAs and 3 CHILD SAs inspected
+[certs]
+  PASS  CN=og-om2200,O=pqmesh              ML-DSA-87 key, ML-DSA-87 signature, valid until 2028-01-15
+  PASS  CN=control,O=pqmesh                ML-DSA-87 key, ML-DSA-87 signature, valid until 2028-01-15
+  PASS  CN=node-a,O=pqmesh                 ML-DSA-87 key, ML-DSA-87 signature, valid until 2028-01-15
+  PASS  CN=og-cm8100,O=pqmesh              ML-DSA-87 key, ML-DSA-87 signature, valid until 2028-01-15
+  PASS  CN=pqmesh Root CA,O=pqmesh         ML-DSA-87 key, ML-DSA-87 signature, valid until 2036-12-11
+[host/network]
+  PASS  plaintext-bypass                   iptables raw rule drops 100.96.0.0/12-sourced packets not arriving on ipsec0
+  PASS  overlay-fail-closed                unreachable route for 100.96.0.0/12: overlay traffic without a tunnel is dropped, never sent in the clear
+
+result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)

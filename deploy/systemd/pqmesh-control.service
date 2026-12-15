@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=pqmesh control API (listens on the control node's overlay address only)
+Documentation=https://github.com/bstinchcomb1/pqmesh
+Requires=pqmeshd.service
+After=pqmeshd.service
+
+[Service]
+Type=simple
+Environment=PQMESH_OPENSSL=/opt/pqmesh/openssl
+Environment=OPENSSL_CONF=/opt/pqmesh/openssl/ssl/openssl.cnf
+# PQMESH_WEB_UI=off here disables the admin web UI (the CLI keeps working)
+EnvironmentFile=-/etc/pqmesh/control.env
+ExecStart=/opt/pqmesh/bin/pqmesh-control serve --state /var/lib/pqmesh-control
+# The overlay address appears once pqmeshd has applied the netmap.
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pqmesh-control
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

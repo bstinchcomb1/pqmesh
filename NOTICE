@@ -1,0 +1,20 @@
+pqmesh
+Copyright (C) 2026 The pqmesh Authors
+Licensed under the GNU General Public License, version 2 or (at your option)
+any later version. See LICENSE.
+
+Binary distributions (release tarballs and container images) include:
+
+  strongSwan 6.2.0 (https://www.strongswan.org/)
+    GNU General Public License v2 or later.
+    Built with the patches in third_party/patches/strongswan/.
+
+  OpenSSL 3.5.10 libraries and the OpenSSL FIPS Provider 3.5.9
+  (https://www.openssl.org/)
+    Apache License 2.0. FIPS 140-3: CMVP certificate #5586.
+
+  Ubuntu 24.04 base packages (container images only), under their respective
+  licenses; see /usr/share/doc/*/copyright inside the image.
+
+The complete corresponding source for every binary distribution is described
+in SOURCE-OFFER.md.

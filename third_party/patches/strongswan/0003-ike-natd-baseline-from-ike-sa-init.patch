@@ -1,0 +1,37 @@
+From: pqmesh
+Subject: [PATCH] ike_natd: take the NAT mapping baseline from IKE_SA_INIT on NAT-T ports
+
+A MOBIKE initiator behind a NAT detects a re-mapped NAT (e.g. after a
+cellular outage longer than the carrier NAT timeout) by comparing the
+NAT_DETECTION_DESTINATION_IP in DPD responses with a stored baseline. The
+baseline was only set by the first such DPD, so if the NAT re-mapped before
+that DPD, the new mapping became the baseline, no MOBIKE update was sent, and
+the responder kept sending to the expired mapping until DPD timeouts
+rebuilt the IKE_SA (minutes). When IKE_SA_INIT already runs on a non-500
+port there is no port float, so its NAT-D hash is a valid baseline.
+Upstream candidate.
+---
+diff --git a/src/libcharon/sa/ikev2/tasks/ike_natd.c b/src/libcharon/sa/ikev2/tasks/ike_natd.c
+index a442786..19b99c0 100644
+--- a/src/libcharon/sa/ikev2/tasks/ike_natd.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_natd.c
+@@ -220,9 +220,16 @@ static void process_payloads(private_ike_natd_t *this, message_t *message)
+ 				}
+ 				/* RFC4555 says we should also compare against IKE_SA_INIT
+ 				 * NATD payloads, but this does not work: We are running
+-				 * there at port 500, but use 4500 afterwards... */
+-				if (message->get_exchange_type(message) == INFORMATIONAL &&
+-					this->initiator && !this->dst_matched)
++				 * there at port 500, but use 4500 afterwards... unless the
++				 * IKE_SA_INIT already ran on a non-500 (NAT-T) port, in which
++				 * case its mapping is the baseline. Without one, the first
++				 * DPD after an outage that re-mapped the NAT stores the new
++				 * mapping as the baseline instead of detecting the change, and
++				 * the peer keeps sending to the expired mapping. */
++				if (this->initiator && !this->dst_matched &&
++					(message->get_exchange_type(message) == INFORMATIONAL ||
++					 (message->get_exchange_type(message) == IKE_SA_INIT &&
++					  me->get_port(me) != IKEV2_UDP_PORT)))
+ 				{
+ 					this->mapping_changed = this->ike_sa->has_mapping_changed(
+ 															this->ike_sa, hash);

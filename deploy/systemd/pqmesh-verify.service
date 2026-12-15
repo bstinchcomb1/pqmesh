@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=pqmesh compliance check (pqverify)
+After=pqmeshd.service
+
+[Service]
+Type=oneshot
+Environment=PQMESH_OPENSSL=/opt/pqmesh/openssl
+ExecStart=/opt/pqmesh/bin/pqverify --json /var/lib/pqmesh-verify/last.json
+StateDirectory=pqmesh-verify

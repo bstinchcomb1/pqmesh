@@ -1,0 +1,36 @@
+== control
+ Network pqmesh-ogsim_wan Creating 
+ Volume pqmesh-ogsim_control Creating 
+ Volume pqmesh-ogsim_control Created 
+ Network pqmesh-ogsim_wan Created 
+ Container pqmesh-ogsim-control-1 Creating 
+ Container pqmesh-ogsim-control-1 Created 
+ Container pqmesh-ogsim-control-1 Starting 
+ Container pqmesh-ogsim-control-1 Started 
+== enrolment (key generated on each appliance; CSR signed on control)
+issued og-om2200 overlay=100.96.0.2
+bundle: /var/lib/pqmesh-control/issued/og-om2200.netmap.json  (install on the node as /etc/pqmesh/netmap.json)
+ Container pqmesh-ogsim-og-om2200-run-f690401fcc80 Creating 
+ Container pqmesh-ogsim-og-om2200-run-f690401fcc80 Created 
+== appliances up
+ Container pqmesh-ogsim-og-om2200-1 Creating 
+ Container pqmesh-ogsim-og-om2200-1 Created 
+ Container pqmesh-ogsim-og-om2200-os-1 Creating 
+ Container pqmesh-ogsim-og-om2200-os-1 Created 
+ Container pqmesh-ogsim-og-om2200-1 Starting 
+ Container pqmesh-ogsim-og-om2200-1 Started 
+ Container pqmesh-ogsim-og-om2200-os-1 Starting 
+ Container pqmesh-ogsim-og-om2200-os-1 Started 
+== og-om2200
+  PASS  og-om2200: built-in IPsec holds 500/4500, pqmesh on 4510/4511
+  PASS  og-om2200 -> control (100.96.0.1) over CNSA 2.0 tunnel
+  PASS  og-om2200: result: COMPLIANT  (20 pass, 0 fail, 0 warn, 2 info)
+== firewall reload (sidecar flushes the raw table every 60 s)
+  PASS  og-om2200: rule restored after the reload, still COMPLIANT
+
+Docker Opengear simulator summary
+PASS  og-om2200: built-in IPsec holds 500/4500, pqmesh on 4510/4511
+PASS  og-om2200 -> control (100.96.0.1) over CNSA 2.0 tunnel
+PASS  og-om2200: result: COMPLIANT  (20 pass, 0 fail, 0 warn, 2 info)
+PASS  og-om2200: rule restored after the reload, still COMPLIANT
+4 passed, 0 failed

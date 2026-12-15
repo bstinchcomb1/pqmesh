@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=pqmesh IKE daemon (strongSwan charon, OpenSSL FIPS provider only)
+Documentation=https://github.com/bstinchcomb1/pqmesh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=STRONGSWAN_CONF=/etc/pqmesh/strongswan.conf
+Environment=OPENSSL_CONF=/opt/pqmesh/openssl/ssl/openssl.cnf
+# Re-run the FIPS provider's self-tests and integrity check on this host.
+ExecStartPre=/usr/bin/env OPENSSL_CONF=/dev/null /opt/pqmesh/openssl/bin/openssl fipsinstall -module /opt/pqmesh/openssl/lib/ossl-modules/fips.so -out /opt/pqmesh/openssl/ssl/fipsmodule.cnf -self_test_onload
+ExecStart=/opt/pqmesh/strongswan/libexec/ipsec/charon
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=pqmesh
+RuntimeDirectoryMode=0750
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/pqmesh/openssl/ssl /run/pqmesh
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+DeviceAllow=/dev/net/tun rw
+
+[Install]
+WantedBy=multi-user.target

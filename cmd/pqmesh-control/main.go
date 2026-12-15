@@ -1,0 +1,866 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The pqmesh Authors
+
+// pqmesh-control is the coordination server for a pqmesh network.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/bstinchcomb1/pqmesh/internal/control"
+	"github.com/bstinchcomb1/pqmesh/internal/ossl"
+	"github.com/bstinchcomb1/pqmesh/internal/version"
+)
+
+const overview = `pqmesh-control: coordination server for a pqmesh network
+
+Usage: pqmesh-control <command> [flags]      pqmesh-control help <command>
+
+Set up and enrol
+  init       create the ML-DSA-87 root CA and the control node
+  sign       enrol a device from its CSR (pqmeshd keygen)
+  renew      re-issue device certificates (serve does this 30 days ahead)
+  remove     remove a device; peers drop it within seconds
+  devices    list devices (alias: nodes)
+  netmap     print the netmap a device receives
+
+Users, groups and access (deny by default)
+  user       create, update, list and remove users; change a user's groups
+  group      create, list and remove groups; add and remove members
+  device     set a device's owner and device groups (tags)
+  acl        add, list and remove access rules
+  access     show what each device can reach
+  import     apply a JSON directory (groups, users, devices, rules) atomically
+  export     print the directory as JSON
+  sso        single sign-on for the web UI: OIDC or SAML (e.g. Shibboleth)
+  audit      show the audit log
+
+Run
+  serve      the control API (inside the mesh) and the admin web UI
+  version    print the version
+
+Every command takes --state DIR (default /var/lib/pqmesh-control).
+See pqmesh-control(8) for the full reference.
+`
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+// command is one subcommand: its synopsis, help text and implementation.
+type command struct {
+	name, args, summary, help string
+	run                       func(c *cli) error
+}
+
+// cli is the per-invocation context: parsed common flags and helpers.
+type cli struct {
+	fs    *flag.FlagSet
+	state *string
+	json  *bool
+	tool  ossl.Tool
+}
+
+func (c *cli) open() *control.State {
+	s, err := control.Open(*c.state, c.tool)
+	die(err)
+	return s
+}
+
+func (c *cli) parse(args []string) { _ = c.fs.Parse(args) }
+
+func printJSON(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	die(enc.Encode(v))
+}
+
+func die(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "pqmesh-control:", err)
+		os.Exit(1)
+	}
+}
+
+func usagef(format string, a ...any) error { return fmt.Errorf(format, a...) }
+
+var commands []*command
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" {
+		fmt.Print(overview)
+		if len(os.Args) < 2 {
+			os.Exit(2)
+		}
+		return
+	}
+	name := os.Args[1]
+	switch name {
+	case "version", "--version":
+		fmt.Println(version.String("pqmesh-control"))
+		return
+	case "help":
+		if len(os.Args) < 3 {
+			fmt.Print(overview)
+			return
+		}
+		name = os.Args[2]
+		os.Args = []string{os.Args[0], name, "-h"}
+	case "nodes":
+		name = "devices"
+	}
+	for _, cmd := range commands {
+		if cmd.name != name {
+			continue
+		}
+		c := &cli{fs: flag.NewFlagSet(cmd.name, flag.ExitOnError), tool: ossl.Default()}
+		c.state = c.fs.String("state", "/var/lib/pqmesh-control", "state directory")
+		c.fs.Usage = func() {
+			fmt.Fprintf(c.fs.Output(), "Usage: pqmesh-control %s %s\n\n%s\n", cmd.name, cmd.args, cmd.summary)
+			if cmd.help != "" {
+				fmt.Fprintf(c.fs.Output(), "\n%s\n", strings.TrimRight(cmd.help, "\n"))
+			}
+			fmt.Fprintln(c.fs.Output(), "\nFlags:")
+			c.fs.PrintDefaults()
+		}
+		c.fs.SetOutput(os.Stdout)
+		die(cmd.run(c))
+		return
+	}
+	fmt.Fprintf(os.Stderr, "pqmesh-control: unknown command %q\n\n%s", name, overview)
+	os.Exit(2)
+}
+
+func args() []string { return os.Args[2:] }
+
+func init() {
+	commands = []*command{
+		{name: "init", args: "--endpoint IP[:port] [--name control] [--cidr 100.96.0.0/12] [--org NAME]",
+			summary: "Create the state directory, the ML-DSA-87 root CA and the control node.",
+			help: `The control node's key and netmap are written to DIR/self/. Install them as
+/etc/pqmesh/{node.key,netmap.json} on the control host.
+
+Example:
+  pqmesh-control init --name control --endpoint 203.0.113.10 --org acme`,
+			run: cmdInit},
+		{name: "sign", args: "--csr FILE --name DEVICE [--endpoint IP[:port]]... [--tag tag:t]... [--owner USER] [--ike-port N]",
+			summary: "Enrol a device: check its CSR is ML-DSA-87, assign an overlay address, issue its certificate.",
+			help: `Writes DIR/issued/DEVICE.netmap.json, the bundle to install on the device as
+/etc/pqmesh/netmap.json (or the Docker volume's netmap.json).
+
+Leave out --endpoint for devices nobody can dial (behind carrier NAT): they dial out.
+
+Example:
+  pqmesh-control sign --csr og-site42.csr --name og-site42 --tag tag:opengear --ike-port 4511`,
+			run: cmdSign},
+		{name: "renew", args: "--name DEVICE | --due DURATION",
+			summary: "Re-issue device certificates for the same key (serve does this 30 days before expiry).",
+			run:     cmdRenew},
+		{name: "remove", args: "--name DEVICE",
+			summary: "Remove a device. Peers terminate and unload its tunnels within seconds.",
+			run:     cmdRemove},
+		{name: "devices", args: "[--json]", summary: "List enrolled devices.", run: cmdDevices},
+		{name: "netmap", args: "--node DEVICE", summary: "Print the netmap DEVICE receives (JSON).", run: cmdNetmap},
+		{name: "user", args: "--list [--json] | --name USER [--email E] [--group group:g]... | --name USER --add-group g | --remove-group g | --remove | --show",
+			summary: "Manage users. A user owns devices; their groups decide what those devices can reach.",
+			help: `--group sets the user's groups (replacing them); --add-group and --remove-group
+change them one at a time. Groups must exist (pqmesh-control group --name ...).
+
+Examples:
+  pqmesh-control user --name alice --email alice@example.com --group group:netops
+  pqmesh-control user --name alice --add-group group:admins
+  pqmesh-control user --list --json`,
+			run: cmdUser},
+		{name: "group", args: "--list [--json] | --name GROUP [--description TEXT] [--add-user U]... [--remove-user U]... | --name GROUP --remove | --show",
+			summary: "Manage user groups (group:x) and describe device groups (tag:x).",
+			help: `Examples:
+  pqmesh-control group --name group:netops --description "network operations"
+  pqmesh-control group --name group:netops --add-user alice --add-user bob
+  pqmesh-control group --name group:netops --remove-user bob
+  pqmesh-control group --name tag:opengear --description "console servers"`,
+			run: cmdGroup},
+		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t]",
+			summary: "Set a device's owner and device groups. With no changes, show the device.",
+			run:     cmdDevice},
+		{name: "acl", args: "--src SEL... --dst SEL... [--rule-name TEXT] | --list [--json] | --remove-rule N | --clear",
+			summary: "Manage access rules. Access is deny-by-default: devices reach only the control node until a rule allows a pair.",
+			help: `Selectors: * (everything), a device name, tag:<t> (device group), user:<u> (devices
+user u owns), group:<g> (devices owned by members of user group g). Rules apply in
+both directions. "* <-> *" is a full mesh.
+
+Examples:
+  pqmesh-control acl --src group:netops --dst tag:opengear --rule-name "netops to consoles"
+  pqmesh-control acl --list
+  pqmesh-control acl --remove-rule 2`,
+			run: cmdACL},
+		{name: "access", args: "[--node DEVICE] [--json]", summary: "Show what each device can reach under the current rules.", run: cmdAccess},
+		{name: "import", args: "--file FILE|- [--replace-rules] [--prune-users] [--prune-groups] [--dry-run]",
+			summary: "Apply a JSON directory (groups, users, devices, rules) in one atomic change.",
+			help: `The format is what 'export' prints:
+  {"groups":  [{"name": "group:netops", "description": "..."}],
+   "users":   [{"name": "alice", "email": "alice@example.com", "groups": ["group:netops"]}],
+   "devices": [{"name": "alice-laptop", "owner": "alice", "tags": ["tag:admin-laptop"]}],
+   "rules":   [{"name": "netops to consoles", "src": ["group:netops"], "dst": ["tag:opengear"]}]}
+
+Groups and users are created or updated; devices (already enrolled) get their owner and
+device groups; rules are added unless an identical one exists (--replace-rules replaces
+all rules). Nothing changes if any entry is invalid.`,
+			run: cmdImport},
+		{name: "export", args: "[--file FILE]", summary: "Print the directory (groups, users, devices, rules) as JSON.", run: cmdExport},
+		{name: "sso", args: "show | oidc ... | saml ... | map ... | unmap ... | set ... | sp-metadata | off", summary: "Configure single sign-on for the admin web UI (OIDC or SAML 2.0).", help: ssoHelp, run: cmdSSO},
+		{name: "audit", args: "[--tail N]", summary: "Show the audit log (every change from the CLI, the web UI and SSO logins).", run: cmdAudit},
+		{name: "serve", args: "[--port 8080] [--renew-before 720h] [--admin-listen 127.0.0.1:8081] [--web-ui=false]",
+			summary: "Serve the control API on the control node's overlay address, and the admin web UI.",
+			help: `The API and the web UI listen only on the control node's overlay address, i.e. inside
+the CNSA 2.0 tunnels. The web UI also listens on --admin-listen (loopback only) for local
+users. PQMESH_WEB_UI=off (or --web-ui=false) turns the web UI and its API off.`,
+			run: cmdServe},
+	}
+}
+
+func cmdInit(c *cli) error {
+	name := c.fs.String("name", "control", "control node name")
+	cidr := c.fs.String("cidr", "100.96.0.0/12", "overlay CIDR")
+	org := c.fs.String("org", "pqmesh", "organization (certificate O=)")
+	ikePort := c.fs.Int("ike-port", 0, "UDP port the control node's charon accepts IKE on, NAT-T style (0 = 500/4500)")
+	var eps multi
+	c.fs.Var(&eps, "endpoint", "public underlay endpoint IP[:port] (repeatable)")
+	c.parse(args())
+	p, err := netip.ParsePrefix(*cidr)
+	if err != nil {
+		return err
+	}
+	s, err := control.Init(*c.state, *org, *name, p, eps, *ikePort, c.tool)
+	if err != nil {
+		return err
+	}
+	m, err := s.NetMapFor(*name)
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(*c.state, "self", "netmap.json"), m); err != nil {
+		return err
+	}
+	s.Audit("cli", "init", map[string]any{"control": *name, "org": *org})
+	fmt.Printf("initialised %s: ML-DSA-87 root CA + control node %q at %s\n", *c.state, *name, m.Self.OverlayIP)
+	fmt.Printf("control node files: %s/self/{node.key,netmap.json}\n", *c.state)
+	fmt.Println("access is deny-by-default: add rules with 'pqmesh-control acl' or the web UI")
+	return nil
+}
+
+func cmdSign(c *cli) error {
+	csr := c.fs.String("csr", "", "device CSR (PEM, from pqmeshd keygen)")
+	name := c.fs.String("name", "", "device name")
+	owner := c.fs.String("owner", "", "owning user (optional)")
+	ikePort := c.fs.Int("ike-port", 0, "UDP port the device's charon accepts IKE on, NAT-T style (0 = 500/4500)")
+	var eps, tags multi
+	c.fs.Var(&eps, "endpoint", "underlay endpoint IP[:port] where peers can reach it (repeatable)")
+	c.fs.Var(&tags, "tag", "device group, tag:<name> (repeatable)")
+	c.parse(args())
+	if *csr == "" || *name == "" {
+		return usagef("sign needs --csr and --name")
+	}
+	s := c.open()
+	n, err := s.Sign(*csr, *name, eps, tags, *ikePort)
+	if err != nil {
+		return err
+	}
+	if *owner != "" {
+		if err := s.SetDevice(n.Name, *owner, n.Tags); err != nil {
+			return err
+		}
+	}
+	m, err := s.NetMapFor(n.Name)
+	if err != nil {
+		return err
+	}
+	out := filepath.Join(*c.state, "issued", n.Name+".netmap.json")
+	if err := writeJSON(out, m); err != nil {
+		return err
+	}
+	s.Audit("cli", "sign", map[string]any{"device": n.Name, "overlay": n.OverlayIP.String(), "tags": tags, "owner": *owner})
+	fmt.Printf("issued %s overlay=%s\nbundle: %s  (install on the device as /etc/pqmesh/netmap.json)\n", n.Name, n.OverlayIP, out)
+	return nil
+}
+
+func cmdRenew(c *cli) error {
+	name := c.fs.String("name", "", "device to renew")
+	due := c.fs.Duration("due", 0, "renew every certificate that expires within this long (e.g. 720h)")
+	c.parse(args())
+	s := c.open()
+	switch {
+	case *name != "":
+		if err := s.Renew(*name); err != nil {
+			return err
+		}
+		s.Audit("cli", "renew", map[string]string{"device": *name})
+		fmt.Printf("renewed %s: its agent picks up the new certificate within seconds\n", *name)
+	case *due > 0:
+		done, err := s.RenewDue(*due)
+		if err != nil {
+			return err
+		}
+		s.Audit("cli", "renew", map[string]any{"devices": done})
+		fmt.Printf("renewed %d certificates: %s\n", len(done), strings.Join(done, " "))
+	default:
+		return usagef("renew needs --name DEVICE or --due DURATION")
+	}
+	return nil
+}
+
+func cmdRemove(c *cli) error {
+	name := c.fs.String("name", "", "device to remove")
+	c.parse(args())
+	if *name == "" {
+		return usagef("remove needs --name")
+	}
+	s := c.open()
+	if err := s.Remove(*name); err != nil {
+		return err
+	}
+	s.Audit("cli", "remove-device", map[string]string{"device": *name})
+	fmt.Printf("removed %s: peers drop its connection within seconds\n", *name)
+	return nil
+}
+
+func cmdDevices(c *cli) error {
+	c.json = c.fs.Bool("json", false, "JSON output")
+	c.parse(args())
+	s := c.open()
+	if *c.json {
+		printJSON(s.Export().Devices)
+		return nil
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tOVERLAY\tOWNER\tENDPOINTS\tIKE PORT\tTAGS")
+	for _, n := range s.SortedNames() {
+		x := s.Nodes[n]
+		p := "-"
+		if x.IKEPort != 0 {
+			p = fmt.Sprint(x.IKEPort)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", x.Name, x.OverlayIP, dash(s.Owners[n]), dash(strings.Join(x.Endpoints, ",")), p, strings.Join(x.Tags, ","))
+	}
+	tw.Flush()
+	fmt.Printf("netmap version %d, %d users, %d access rules, %d removed nodes\n", s.Version, len(s.Users), len(s.ACLs), len(s.Revoked))
+	return nil
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func cmdNetmap(c *cli) error {
+	node := c.fs.String("node", "", "device")
+	c.parse(args())
+	m, err := c.open().NetMapFor(*node)
+	if err != nil {
+		return err
+	}
+	printJSON(m)
+	return nil
+}
+
+func cmdUser(c *cli) error {
+	c.json = c.fs.Bool("json", false, "JSON output (--list, --show)")
+	list := c.fs.Bool("list", false, "list users")
+	show := c.fs.Bool("show", false, "show one user")
+	remove := c.fs.Bool("remove", false, "remove the user (their devices stay, unowned)")
+	name := c.fs.String("name", "", "user name")
+	email := c.fs.String("email", "", "email")
+	var groups, add, rm multi
+	c.fs.Var(&groups, "group", "set the user's groups, group:<name> (repeatable; replaces)")
+	c.fs.Var(&add, "add-group", "add the user to a group (repeatable)")
+	c.fs.Var(&rm, "remove-group", "remove the user from a group (repeatable)")
+	c.parse(args())
+	s := c.open()
+	switch {
+	case *list || *name == "":
+		users := s.Export().Users
+		if *c.json {
+			printJSON(users)
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "USER\tEMAIL\tGROUPS\tDEVICES")
+		for _, u := range users {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", u.Name, dash(u.Email), dash(strings.Join(u.Groups, ",")), dash(strings.Join(devicesOf(s, u.Name), ",")))
+		}
+		return tw.Flush()
+	case *remove:
+		if err := s.RemoveUser(*name); err != nil {
+			return err
+		}
+		s.Audit("cli", "remove-user", map[string]string{"user": *name})
+		fmt.Printf("removed user %s (their devices stay, unowned)\n", *name)
+	case (len(add) > 0 || len(rm) > 0) && s.Users[*name] != nil && *email == "" && !flagSet(c.fs, "group"):
+		if err := s.ChangeUserGroups(*name, add, rm); err != nil {
+			return err
+		}
+		s.Audit("cli", "change-user-groups", map[string]any{"user": *name, "add": add, "remove": rm})
+		fmt.Printf("%s: groups %s\n", *name, strings.Join(s.Users[*name].Groups, ","))
+	case *show || (*email == "" && len(groups) == 0 && s.Users[*name] != nil):
+		u := s.Users[*name]
+		if u == nil {
+			return fmt.Errorf("no user %q", *name)
+		}
+		if *c.json {
+			printJSON(map[string]any{"user": u, "devices": devicesOf(s, u.Name)})
+			return nil
+		}
+		fmt.Printf("user:    %s\nemail:   %s\ngroups:  %s\ndevices: %s\n", u.Name, dash(u.Email), dash(strings.Join(u.Groups, ", ")), dash(strings.Join(devicesOf(s, u.Name), ", ")))
+	default:
+		// create or update in one atomic change: --group replaces the
+		// groups, --add-group/--remove-group adjust them, neither keeps them
+		if u := s.Users[*name]; u != nil {
+			if *email == "" {
+				*email = u.Email
+			}
+			if !flagSet(c.fs, "group") {
+				groups = append(multi{}, u.Groups...)
+			}
+		}
+		groups = adjust(groups, add, rm)
+		if err := s.SaveUser(*name, *email, groups); err != nil {
+			return err
+		}
+		s.Audit("cli", "save-user", map[string]any{"user": *name, "email": *email, "groups": groups})
+		fmt.Printf("saved user %s %v\n", *name, []string(groups))
+	}
+	return nil
+}
+
+// adjust adds and removes entries, keeping order and dropping duplicates.
+func adjust(list, add, rm []string) []string {
+	drop := map[string]bool{}
+	for _, r := range rm {
+		drop[r] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range append(append([]string{}, list...), add...) {
+		if !drop[x] && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func devicesOf(s *control.State, user string) []string {
+	out := []string{}
+	for _, d := range s.SortedNames() {
+		if s.Owners[d] == user {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func cmdGroup(c *cli) error {
+	c.json = c.fs.Bool("json", false, "JSON output (--list, --show)")
+	list := c.fs.Bool("list", false, "list groups")
+	show := c.fs.Bool("show", false, "show a group's members")
+	remove := c.fs.Bool("remove", false, "remove the group (refused while a rule uses it)")
+	name := c.fs.String("name", "", "group:<name> (users) or tag:<name> (devices)")
+	description := c.fs.String("description", "", "description")
+	var add, rm multi
+	c.fs.Var(&add, "add-user", "add a user to the group (repeatable)")
+	c.fs.Var(&rm, "remove-user", "remove a user from the group (repeatable)")
+	c.parse(args())
+	s := c.open()
+	switch {
+	case *list || *name == "":
+		gs := sortedGroups(s)
+		if *c.json {
+			printJSON(gs)
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "GROUP\tMEMBERS\tDESCRIPTION")
+		for _, g := range gs {
+			fmt.Fprintf(tw, "%s\t%d\t%s\n", g.Name, len(members(s, g.Name)), g.Description)
+		}
+		return tw.Flush()
+	case *remove:
+		if err := s.RemoveGroup(*name); err != nil {
+			return err
+		}
+		s.Audit("cli", "remove-group", map[string]string{"group": *name})
+		fmt.Printf("removed %s\n", *name)
+	case len(add) > 0 || len(rm) > 0:
+		if err := s.ChangeMembers(*name, add, rm); err != nil {
+			return err
+		}
+		s.Audit("cli", "change-members", map[string]any{"group": *name, "add": add, "remove": rm})
+		fmt.Printf("%s: %s\n", *name, dash(strings.Join(members(s, *name), ", ")))
+	case *show:
+		ms := members(s, *name)
+		if *c.json {
+			printJSON(map[string]any{"group": *name, "members": ms})
+			return nil
+		}
+		fmt.Printf("%s: %s\n", *name, dash(strings.Join(ms, ", ")))
+	default:
+		if err := s.AddGroup(*name, *description); err != nil {
+			return err
+		}
+		s.Audit("cli", "save-group", map[string]string{"group": *name, "description": *description})
+		fmt.Printf("saved %s\n", *name)
+	}
+	return nil
+}
+
+// members lists a user group's users, or a device group's devices.
+func members(s *control.State, g string) []string {
+	var out []string
+	if strings.HasPrefix(g, "tag:") {
+		for _, d := range s.SortedNames() {
+			for _, t := range s.Nodes[d].Tags {
+				if t == g {
+					out = append(out, d)
+				}
+			}
+		}
+		return out
+	}
+	for _, u := range s.Export().Users {
+		for _, x := range u.Groups {
+			if x == g {
+				out = append(out, u.Name)
+			}
+		}
+	}
+	return out
+}
+
+func cmdDevice(c *cli) error {
+	name := c.fs.String("name", "", "device")
+	owner := c.fs.String("owner", "", "owning user, or - for nobody")
+	c.json = c.fs.Bool("json", false, "JSON output (show)")
+	var tags, add, rm multi
+	c.fs.Var(&tags, "tag", "set the device groups, tag:<name> (repeatable; replaces)")
+	c.fs.Var(&add, "add-tag", "add a device group (repeatable)")
+	c.fs.Var(&rm, "remove-tag", "remove a device group (repeatable)")
+	c.parse(args())
+	s := c.open()
+	n := s.Nodes[*name]
+	if n == nil {
+		return fmt.Errorf("no device %q", *name)
+	}
+	if *owner == "" && len(tags) == 0 && len(add) == 0 && len(rm) == 0 {
+		var reach []string
+		for _, b := range s.SortedNames() {
+			if b != *name && s.Allowed(n, s.Nodes[b]) {
+				reach = append(reach, b)
+			}
+		}
+		if *c.json {
+			printJSON(map[string]any{"name": n.Name, "overlay": n.OverlayIP, "owner": s.Owners[n.Name], "tags": n.Tags, "endpoints": n.Endpoints, "reaches": reach})
+			return nil
+		}
+		fmt.Printf("device:   %s\noverlay:  %s\nowner:    %s\ngroups:   %s\nendpoint: %s\nreaches:  %s\n", n.Name, n.OverlayIP,
+			dash(s.Owners[n.Name]), dash(strings.Join(n.Tags, ", ")), dash(strings.Join(n.Endpoints, ", ")), dash(strings.Join(reach, " ")))
+		return nil
+	}
+	o, t := s.Owners[*name], append([]string{}, n.Tags...)
+	if *owner != "" {
+		o = strings.TrimPrefix(*owner, "-")
+	}
+	if len(tags) > 0 {
+		t = tags
+	}
+	for _, x := range add {
+		t = append(t, x)
+	}
+	for _, x := range rm {
+		var keep []string
+		for _, y := range t {
+			if y != x {
+				keep = append(keep, y)
+			}
+		}
+		t = keep
+	}
+	if err := s.SetDevice(*name, o, t); err != nil {
+		return err
+	}
+	s.Audit("cli", "set-device", map[string]any{"device": *name, "owner": o, "tags": t})
+	fmt.Printf("%s: owner %s, device groups %s\n", *name, dash(o), dash(strings.Join(s.Nodes[*name].Tags, ",")))
+	return nil
+}
+
+func cmdACL(c *cli) error {
+	c.json = c.fs.Bool("json", false, "JSON output (--list)")
+	list := c.fs.Bool("list", false, "list rules")
+	clear := c.fs.Bool("clear", false, "remove all rules (every device isolated)")
+	removeRule := c.fs.Int("remove-rule", 0, "remove rule N (1-based, as --list numbers them)")
+	ruleName := c.fs.String("rule-name", "", "a name for the new rule")
+	var src, dst multi
+	c.fs.Var(&src, "src", "selector on one side (repeatable)")
+	c.fs.Var(&dst, "dst", "selector on the other side (repeatable)")
+	c.parse(args())
+	s := c.open()
+	switch {
+	case *clear:
+		if err := s.ClearACLs(); err != nil {
+			return err
+		}
+		s.Audit("cli", "clear-rules", nil)
+		fmt.Println("all rules removed: every device is isolated (it can reach only the control node)")
+	case *removeRule > 0:
+		if err := s.RemoveACL(*removeRule - 1); err != nil {
+			return err
+		}
+		s.Audit("cli", "remove-rule", map[string]int{"rule": *removeRule})
+		fmt.Printf("removed rule %d\n", *removeRule)
+	case *list || (len(src) == 0 && len(dst) == 0):
+		if *c.json {
+			printJSON(s.ACLs)
+			return nil
+		}
+		if len(s.ACLs) == 0 {
+			fmt.Println("no rules: every device is isolated (it can reach only the control node)")
+		}
+		for i, r := range s.ACLs {
+			fmt.Printf("%d. %s <-> %s  %s\n", i+1, strings.Join(r.Src, ","), strings.Join(r.Dst, ","), r.Name)
+		}
+	default:
+		r := control.ACL{Name: *ruleName, Src: src, Dst: dst}
+		if err := s.AddACL(r); err != nil {
+			return err
+		}
+		s.Audit("cli", "add-rule", r)
+		fmt.Printf("added rule %v <-> %v\n", []string(src), []string(dst))
+	}
+	return nil
+}
+
+func cmdAccess(c *cli) error {
+	node := c.fs.String("node", "", "only this device")
+	c.json = c.fs.Bool("json", false, "JSON output")
+	c.parse(args())
+	s := c.open()
+	out := map[string][]string{}
+	names := s.SortedNames()
+	for _, a := range names {
+		if *node != "" && a != *node {
+			continue
+		}
+		reach := []string{}
+		for _, b := range names {
+			if a != b && s.Allowed(s.Nodes[a], s.Nodes[b]) {
+				reach = append(reach, b)
+			}
+		}
+		out[a] = reach
+	}
+	if *c.json {
+		printJSON(out)
+		return nil
+	}
+	for _, a := range names {
+		if r, ok := out[a]; ok {
+			fmt.Printf("%s -> %s\n", a, strings.Join(r, " "))
+		}
+	}
+	return nil
+}
+
+func cmdImport(c *cli) error {
+	file := c.fs.String("file", "", "JSON directory file, or - for stdin")
+	replaceRules := c.fs.Bool("replace-rules", false, "replace all rules with the file's")
+	pruneUsers := c.fs.Bool("prune-users", false, "remove users not in the file")
+	pruneGroups := c.fs.Bool("prune-groups", false, "remove user groups not in the file and not used by a rule")
+	dry := c.fs.Bool("dry-run", false, "validate against a copy of the state; change nothing")
+	c.parse(args())
+	if *file == "" {
+		return usagef("import needs --file FILE (or - for stdin)")
+	}
+	var r io.Reader = os.Stdin
+	if *file != "-" {
+		f, err := os.Open(*file)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		r = f
+	}
+	var d control.Directory
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return fmt.Errorf("%s: %w", *file, err)
+	}
+	opts := control.ImportOptions{ReplaceRules: *replaceRules, PruneUsers: *pruneUsers, PruneGroups: *pruneGroups}
+	if *dry {
+		tmp, err := os.MkdirTemp("", "pqmesh-import-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		b, err := os.ReadFile(filepath.Join(*c.state, "state.json"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "state.json"), b, 0o600); err != nil {
+			return err
+		}
+		ts, err := control.Open(tmp, c.tool)
+		if err != nil {
+			return err
+		}
+		sum, err := ts.Import(d, opts)
+		if err != nil {
+			return err
+		}
+		fmt.Println("dry run OK:", sum)
+		return nil
+	}
+	s := c.open()
+	sum, err := s.Import(d, opts)
+	if err != nil {
+		return err
+	}
+	s.Audit("cli", "import", map[string]any{"file": *file, "summary": sum})
+	fmt.Println("imported:", sum)
+	return nil
+}
+
+func cmdExport(c *cli) error {
+	file := c.fs.String("file", "", "write here instead of stdout")
+	c.parse(args())
+	d := c.open().Export()
+	if *file == "" {
+		printJSON(d)
+		return nil
+	}
+	return writeJSON(*file, d)
+}
+
+func cmdAudit(c *cli) error {
+	n := c.fs.Int("tail", 50, "show the last N entries (0 = all)")
+	c.parse(args())
+	b, err := os.ReadFile(filepath.Join(*c.state, "audit.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Println("no audit entries yet")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if *n > 0 && len(lines) > *n {
+		lines = lines[len(lines)-*n:]
+	}
+	for _, l := range lines {
+		var e struct {
+			Time   time.Time       `json:"time"`
+			Actor  string          `json:"actor"`
+			Action string          `json:"action"`
+			Detail json.RawMessage `json:"detail"`
+		}
+		if json.Unmarshal([]byte(l), &e) != nil {
+			fmt.Println(l)
+			continue
+		}
+		fmt.Printf("%s  %-24s %-20s %s\n", e.Time.Local().Format("2006-01-02 15:04:05"), e.Actor, e.Action, e.Detail)
+	}
+	return nil
+}
+
+func cmdServe(c *cli) error {
+	port := c.fs.Int("port", 8080, "API port on the control overlay address")
+	renewBefore := c.fs.Duration("renew-before", 30*24*time.Hour, "renew device certificates this long before they expire (0 = never)")
+	adminListen := c.fs.String("admin-listen", "127.0.0.1:8081", "admin web UI for local users (loopback only; empty = off)")
+	webUI := c.fs.Bool("web-ui", envBool("PQMESH_WEB_UI", true), "serve the admin web UI and its API (env PQMESH_WEB_UI=off disables)")
+	c.parse(args())
+	s := c.open()
+	cn, ok := s.Nodes[s.Control]
+	if !ok {
+		return fmt.Errorf("control node %q missing from state", s.Control)
+	}
+	srv := &control.Server{Dir: *c.state, Tool: c.tool, NoAdmin: !*webUI}
+	if *renewBefore > 0 {
+		go renewLoop(*c.state, c.tool, *renewBefore)
+	}
+	if *webUI && *adminListen != "" {
+		go func() { log.Printf("admin listener: %v", srv.ListenAdmin(*adminListen)) }()
+	} else if !*webUI {
+		log.Printf("admin web UI disabled (PQMESH_WEB_UI=off); use the pqmesh-control CLI")
+	}
+	return srv.ListenAndServe(netip.AddrPortFrom(cn.OverlayIP, uint16(*port)).String())
+}
+
+// renewLoop renews device certificates before they expire, twice a day.
+func renewLoop(dir string, tool ossl.Tool, before time.Duration) {
+	for {
+		if s, err := control.Open(dir, tool); err != nil {
+			log.Printf("renew: %v", err)
+		} else if done, err := s.RenewDue(before); err != nil {
+			log.Printf("renew: %v", err)
+		} else if len(done) > 0 {
+			s.Audit("serve", "renew", map[string]any{"devices": done})
+			log.Printf("renewed certificates expiring within %s: %s", before, strings.Join(done, " "))
+		}
+		time.Sleep(12 * time.Hour)
+	}
+}
+
+// envBool reads an on/off environment variable (off, false, 0, no = false).
+func envBool(name string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "":
+		return def
+	case "0", "off", "false", "no", "disabled":
+		return false
+	default:
+		return true
+	}
+}
+
+func sortedGroups(s *control.State) []control.Group {
+	seen := map[string]bool{control.AdminGroup: true}
+	out := []control.Group{{Name: control.AdminGroup, Description: "may use the admin web UI"}}
+	for _, g := range s.Groups {
+		if !seen[g.Name] {
+			out = append(out, *g)
+			seen[g.Name] = true
+		}
+	}
+	for _, n := range s.Nodes {
+		for _, t := range n.Tags {
+			if !seen[t] {
+				out = append(out, control.Group{Name: t})
+				seen[t] = true
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o600)
+}

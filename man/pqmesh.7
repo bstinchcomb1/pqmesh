@@ -1,0 +1,60 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (C) 2026 The pqmesh Authors
+.TH PQMESH 7 2026-12-14 "pqmesh 0.1.0" "Miscellaneous"
+.SH NAME
+pqmesh \- post-quantum, CNSA 2.0 mesh VPN built on strongSwan
+.SH DESCRIPTION
+pqmesh connects devices (servers, laptops, Opengear console servers) into
+one private network, like Tailscale, but every tunnel uses only the NSA's
+CNSA 2.0 algorithms and only the OpenSSL FIPS provider:
+.TP
+.B Key exchange
+ECDH P\-384 plus ML\-KEM\-1024 (FIPS 203) in IKEv2, and ML\-KEM\-1024 again
+at each re\-key of the data tunnels.
+.TP
+.B Authentication
+ML\-DSA\-87 (FIPS 204) certificates from the mesh's own root CA.
+.TP
+.B Encryption
+AES\-256\-GCM for IKE and ESP; SHA\-384 PRF.
+.PP
+There is no classical fallback: a peer that offers anything else is refused.
+.SH COMPONENTS
+.TP
+.BR pqmesh-control (8)
+The coordination server on one host: CA, enrolment, users, groups, access
+rules, single sign\-on, and the admin web UI.
+.TP
+.BR pqmeshd (8)
+The agent on every device; it drives strongSwan's charon.
+.TP
+.BR pqverify (8)
+The compliance audit for a node and for packet captures.
+.TP
+.B charon
+strongSwan's IKE daemon, built against the OpenSSL FIPS provider.
+.SH ADDRESSES
+Each device gets an address in 100.96.0.0/12 (the overlay).
+Underlay addresses can change; tunnels follow them (MOBIKE), and devices
+behind carrier\-grade NAT keep their tunnels up by dialling out.
+.SH ACCESS
+Deny by default: a new device reaches only the control node.
+Access rules allow pairs of selectors (device names, device groups
+.BI tag: t\fR,
+users'
+devices
+.BI user: u\fR,
+user groups
+.BI group: g\fR,
+or
+.BR * ).
+Rules apply both ways and take effect on every device within seconds.
+.SH SEE ALSO
+.BR pqmesh-control (8),
+.BR pqmeshd (8),
+.BR pqverify (8),
+.BR swanctl (8)
+.PP
+README.md, docs/INSTALL.md, docs/OPERATIONS.md, docs/COMPLIANCE.md,
+docs/SSO.md in the pqmesh source, and
+https://github.com/bstinchcomb1/pqmesh

@@ -1,0 +1,17 @@
+== initiating classical-only SA (P-256, no ML-KEM, AES-128)
+[IKE] maximum IKE_SA lifetime 15543s
+[IKE] received TS_UNACCEPTABLE notify, no CHILD_SA built
+[IKE] failed to establish CHILD_SA, keeping IKE_SA
+== initiating X25519 SA (must be refused by the FIPS provider)
+initiate failed: establishing CHILD_SA 'x' failed
+[LIB] generating key for CURVE_25519 failed
+[IKE] configured key exchange method CURVE_25519 not supported
+== pqverify on node-a (expected: NOT COMPLIANT)
+  FAIL  conn rogue-weak                    IKE encr AES_GCM_16_128; IKE prf PRF_HMAC_SHA2_256; IKE ke ECP_256; IKE ake1= (must be exactly ML_KEM_1024); IKE rekey_time=14400 (pqmesh reauthenticates instead of rekeying IKE SAs); remote has no pinned CA; weak ESP encr AES_GCM_16_128
+  FAIL  conn rogue-x25519                  IKE ke CURVE_25519; IKE rekey_time=14400 (pqmesh reauthenticates instead of rekeying IKE SAs); remote has no pinned CA
+  FAIL  ike rogue-weak                     O=pqmesh, CN=node-a <-> O=pqmesh, CN=node-b: AES_GCM_16-128/PRF_HMAC_SHA2_256/ECP_256/KE1+: encr AES_GCM_16/128; prf PRF_HMAC_SHA2_256; ke ECP_256; ake1=
+result: NOT COMPLIANT  (23 pass, 3 fail, 1 warn, 2 info)
+== wire check of the downgrade capture (expected: NOT COMPLIANT)
+  FAIL  ike fc900be8718018db               initiator OFFERED non-CNSA proposal: ENCR 1:20/128,PRF 2:5,KE 4:19,ADDKE1 must be exactly ML-KEM-1024; selected proposal: ENCR 1:20/128,PRF 2:5,KE 4:19,ADDKE1 must be exactly ML-KEM-1024; IKE_SA_INIT KE group 19; initiator lacks INTERMEDIATE_EXCHANGE_SUPPORTED; responder lacks INTERMEDIATE_EXCHANGE_SUPPORTED; no IKE_INTERMEDIATE exchange (ML-KEM-1024 not performed)
+result: NOT COMPLIANT  (2 pass, 1 fail, 1 warn, 1 info)
+== cleanup (swanctl --load-conns had unloaded the agent connections; pqmeshd up restored them on its next tick)

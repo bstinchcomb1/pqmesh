@@ -1,0 +1,49 @@
+== SAML 2.0: pysaml2 IdP configured like Shibboleth
+  PASS  pqmesh-control sso saml reads the IdP metadata (1 signing key)
+  PASS  SP metadata is well-formed XML for the IdP
+  PASS  SAML Shibboleth default (signed Response, unsigned assertion): alice signs in
+  PASS  SAML session: API change allowed, audit names sso:alice@example.org, sign-out ends the session
+  PASS  SAML signed assertion only
+  PASS  SAML Response and assertion both signed
+  PASS  SAML dave (no admin group) is refused
+  PASS  SAML response altered after signing is refused
+  PASS  SAML unsigned response is refused
+  PASS  SAML RSA-SHA1 signature is refused
+  PASS  SAML assertion for another SP (audience) is refused
+  PASS  SAML sign-ins and refusals are in the audit log
+  PASS  alice@example.org provisioned with group:admins from isMemberOf
+== OIDC: jwcrypto-signed ID tokens
+  PASS  pqmesh-control sso oidc + group prefix mapping
+  PASS  sso.json is 0600 and 'sso show' hides the client secret
+  PASS  OIDC RS256 (RSA-3072) ID token: alice signs in
+  PASS  OIDC PS256 ID token
+  PASS  OIDC ES384 (P-384) ID token
+  PASS  OIDC dave (pqmesh-staff only) is refused
+  PASS  OIDC alg=none token is refused
+  PASS  OIDC token for another client is refused
+  PASS  OIDC expired token is refused
+  PASS  sso off: back to device-owner authorisation (unenrolled caller gets 403)
+SSO interop summary
+PASS  pqmesh-control sso saml reads the IdP metadata (1 signing key)
+PASS  SP metadata is well-formed XML for the IdP
+PASS  SAML Shibboleth default (signed Response, unsigned assertion): alice signs in
+PASS  SAML session: API change allowed, audit names sso:alice@example.org, sign-out ends the session
+PASS  SAML signed assertion only
+PASS  SAML Response and assertion both signed
+PASS  SAML dave (no admin group) is refused
+PASS  SAML response altered after signing is refused
+PASS  SAML unsigned response is refused
+PASS  SAML RSA-SHA1 signature is refused
+PASS  SAML assertion for another SP (audience) is refused
+PASS  SAML sign-ins and refusals are in the audit log
+PASS  alice@example.org provisioned with group:admins from isMemberOf
+PASS  pqmesh-control sso oidc + group prefix mapping
+PASS  sso.json is 0600 and 'sso show' hides the client secret
+PASS  OIDC RS256 (RSA-3072) ID token: alice signs in
+PASS  OIDC PS256 ID token
+PASS  OIDC ES384 (P-384) ID token
+PASS  OIDC dave (pqmesh-staff only) is refused
+PASS  OIDC alg=none token is refused
+PASS  OIDC token for another client is refused
+PASS  OIDC expired token is refused
+PASS  sso off: back to device-owner authorisation (unenrolled caller gets 403)

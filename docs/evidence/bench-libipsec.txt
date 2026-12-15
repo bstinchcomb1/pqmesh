@@ -1,0 +1,11 @@
+pqmesh throughput  2026-12-14T20:32:25Z
+host: 2 vCPU, Intel(R) Xeon(R) Processor @ 2.30GHz, kernel 6.18.44-fc-v1607
+path: node-a (libipsec) -> node-b (libipsec); ESP AES-256-GCM-16, tunnel MTU 1400
+note: both tunnel endpoints and iperf3 share this host's 2 vCPUs
+
+| test                                         |     result      |
+|----------------------------------------------|-----------------|
+| AES-256-GCM, FIPS provider, 1 core, 1400 B   |    37.96 Gbit/s |
+| underlay TCP, plaintext (environment ceiling) |    13.13 Gbit/s |
+| pqmesh tunnel TCP, 1 stream                  |     0.73 Gbit/s |
+| pqmesh tunnel TCP, 4 streams                 |     0.72 Gbit/s |

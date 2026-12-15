@@ -1,0 +1,49 @@
+== 1. default isolation, users, groups, access rules and the admin UI
+  PASS  with no rules node-a and node-b are isolated: connection and SA gone, traffic refused
+  PASS  both still reach the control node (always allowed)
+  PASS  rule group:netops <-> tag:opengear: alice's device node-a reaches node-b (tag:opengear)
+  PASS  admin API refuses alice's device while she is not in group:admins (HTTP 403)
+  PASS  admin API answers alice@node-a: identity is the device's tunnel certificate, no password
+  PASS  admin web UI for local users on the control host (127.0.0.1:8081)
+== 2. node removal propagates
+  PASS  new node-z appears on node-a within seconds (long-poll; no polling delay)
+  PASS  removed node-z is unloaded on node-a; it has no connection left to reconnect with
+  PASS  removal recorded on control
+== 3. operator wipes connections with swanctl --load-conns
+  PASS  agent restored its connections (right after wipe: 'none')
+  PASS  traffic flows again
+== 4. charon crashes and restarts on node-b; the agent keeps running
+  PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 6 s
+  PASS  agent log shows the repair
+== 5. CA refuses a classical key
+  PASS  ECDSA P-384 CSR refused: /tmp/pqmesh-lab/classical/ec.csr: public key algorithm 1.2.840.10045.2.1 is not ML-DSA-87 (2.16.840.1.101.3.4.3.19); generate the key with `pqmeshd keygen`
+== 6. control API only answers overlay callers
+  PASS  node-a over the tunnel: HTTP 200
+  PASS  API not reachable on the control node's underlay address
+== 7. certificate renewal
+  PASS  node-b received its renewed certificate within seconds (7D7659D50A9F66495A63CBFAA5B4CE47 -> 74A04649EFAEAA9E2B04358632CF213D)
+  PASS  node-b's charon reloaded its connections with the renewed certificate (serial 74:a0:46:49:ef:ae:aa:9e:2b:04:35:86:32:cf:21:3d)
+  PASS  full re-authentication with the renewed certificate succeeded; traffic flows
+
+Scenario summary
+PASS  with no rules node-a and node-b are isolated: connection and SA gone, traffic refused
+PASS  both still reach the control node (always allowed)
+PASS  rule group:netops <-> tag:opengear: alice's device node-a reaches node-b (tag:opengear)
+PASS  admin API refuses alice's device while she is not in group:admins (HTTP 403)
+PASS  admin API answers alice@node-a: identity is the device's tunnel certificate, no password
+PASS  admin web UI for local users on the control host (127.0.0.1:8081)
+PASS  new node-z appears on node-a within seconds (long-poll; no polling delay)
+PASS  removed node-z is unloaded on node-a; it has no connection left to reconnect with
+PASS  removal recorded on control
+PASS  agent restored its connections (right after wipe: 'none')
+PASS  traffic flows again
+PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 6 s
+PASS  agent log shows the repair
+PASS  ECDSA P-384 CSR refused: /tmp/pqmesh-lab/classical/ec.csr: public key algorithm 1.2.840.10045.2.1 is not ML-DSA-87 (2.16.840.1.101.3.4.3.19); generate the key with `pqmeshd keygen`
+PASS  node-a over the tunnel: HTTP 200
+PASS  API not reachable on the control node's underlay address
+PASS  node-b received its renewed certificate within seconds (7D7659D50A9F66495A63CBFAA5B4CE47 -> 74A04649EFAEAA9E2B04358632CF213D)
+PASS  node-b's charon reloaded its connections with the renewed certificate (serial 74:a0:46:49:ef:ae:aa:9e:2b:04:35:86:32:cf:21:3d)
+PASS  full re-authentication with the renewed certificate succeeded; traffic flows
+19 passed, 0 failed
+SUMMARY: 19 passed, 0 failed

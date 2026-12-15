@@ -1,0 +1,66 @@
+# Opengear simulator for Docker hosts: the real pqmesh image on fake appliances.
+# Driven by run.sh (enrolment, checks); see docs/OPENGEAR-SIM.md.
+#
+#   og-om2200  linux/amd64  (OM1200/OM2200)
+#   og-cm8100  linux/arm/v7 (CM8100; runs under QEMU on x86 hosts), 2 CPUs, 256 MB
+#   *-os       sidecars sharing each appliance's network namespace: hold UDP
+#              500/4500 like the built-in IPsec, and flush the raw table every
+#              60 s like an appliance config reload
+name: pqmesh-ogsim
+
+x-pqmesh: &pqmesh
+  image: ${PQMESH_SIM_IMAGE:-pqmesh:sim}
+  cap_add: [NET_ADMIN]
+  devices: ["/dev/net/tun:/dev/net/tun"]
+
+x-appliance-env: &appliance-env
+  PQMESH_IKE_PORT: "4510"
+  PQMESH_NATT_PORT: "4511"
+  PQMESH_AUTO_ENDPOINTS: "1"
+  PQMESH_INTERVAL: "10m"
+
+networks:
+  wan:
+    ipam:
+      config: [{subnet: 172.30.0.0/24}]
+
+volumes:
+  control: {}
+  om2200: {}
+  cm8100: {}
+
+services:
+  control:
+    <<: *pqmesh
+    command: control
+    environment:
+      PQMESH_CONTROL_ENDPOINT: 172.30.0.10
+      PQMESH_INTERVAL: "10m"
+    networks: {wan: {ipv4_address: 172.30.0.10}}
+    volumes: [control:/var/lib/pqmesh-control]
+
+  og-om2200:
+    <<: *pqmesh
+    platform: linux/amd64
+    environment: *appliance-env
+    networks: {wan: {ipv4_address: 172.30.0.21}}
+    volumes: [om2200:/var/lib/pqmesh]
+  og-om2200-os:          # the appliance "OS": built-in IPsec + firewall reloads
+    <<: *pqmesh
+    platform: linux/amd64
+    entrypoint: [sh, -c, "ogsim ipsecd --ports 500,4500 & exec ogsim fwreload --every 60s"]
+    network_mode: service:og-om2200
+
+  og-cm8100:
+    <<: *pqmesh
+    platform: linux/arm/v7
+    environment: *appliance-env
+    networks: {wan: {ipv4_address: 172.30.0.22}}
+    volumes: [cm8100:/var/lib/pqmesh]
+    cpus: 2
+    mem_limit: 256m
+  og-cm8100-os:
+    <<: *pqmesh
+    platform: linux/arm/v7
+    entrypoint: [sh, -c, "ogsim ipsecd --ports 500,4500 & exec ogsim fwreload --every 60s"]
+    network_mode: service:og-cm8100

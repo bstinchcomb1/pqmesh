@@ -1,0 +1,39 @@
+# pqmesh node on an Opengear appliance (OM1200/OM2200: x86_64, CM8100: ARMv7).
+#
+#   docker compose -f compose.opengear.yml run --rm pqmesh keygen   # once: prints CSR
+#   (admin) pqmesh-control sign --csr node.csr --name og-site42 --ike-port 4511 --tag tag:opengear
+#           (add --endpoint <ip> only if the appliance is reachable from outside;
+#            behind carrier NAT leave it out: the appliance dials out instead)
+#   (admin) access is deny-by-default; allow it, e.g.:
+#           pqmesh-control acl --src group:netops --dst tag:opengear
+#   copy the issued netmap.json into the pqmesh-state volume, then:
+#   docker compose -f compose.opengear.yml up -d
+#   docker compose -f compose.opengear.yml exec pqmesh pqmesh-entrypoint verify
+services:
+  pqmesh:
+    image: pqmesh:dev            # built with deploy/docker/Dockerfile (multi-arch)
+    container_name: pqmesh
+    restart: unless-stopped
+    network_mode: host           # IKE/ESP on the appliance's own interfaces
+    cap_add: [NET_ADMIN]         # routes, overlay address, anti-spoof rule
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      PQMESH_NAME: og-site42
+      PQMESH_DATAPLANE: libipsec # userspace ESP: no dependency on the appliance kernel's IPsec/crypto
+      # Opengear's built-in IPsec may own UDP 500/4500. Move pqmesh off them:
+      PQMESH_IKE_PORT: "4510"
+      PQMESH_NATT_PORT: "4511"
+      # 5G/LTE backhaul (see docs/OPERATIONS.md "Cellular backhaul"):
+      #   cellular paths are often < 1500 bytes and carrier NAT drops fragments
+      PQMESH_MTU: "1280"
+      #   nobody can dial in through carrier-grade NAT: dial out to the servers
+      #   that need to reach this console server and keep those tunnels up
+      #   (the tunnel to the control node is always kept up)
+      PQMESH_KEEP_UP: "tag:server"
+      # PQMESH_ENDPOINTS: "203.0.113.7:4511"   # only if the appliance has a public, reachable address
+    volumes:
+      - pqmesh-state:/var/lib/pqmesh
+    mem_limit: 256m              # CM8100: 2 cores / 2 GB shared with the console server
+    cpus: 1.0
+volumes:
+  pqmesh-state: {}

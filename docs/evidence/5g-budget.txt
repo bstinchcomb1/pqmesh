@@ -1,0 +1,8 @@
+5G data budget for one appliance (IP bytes on the radio link, measured)
+  idle tunnel (NAT keepalive 20 s + DPD 30 s), per tunnel       54.0 MB/month  (18756 bytes / 300 s over 3 tunnels)
+  CHILD_SA rekey with ML-KEM-1024, hourly                         3.3 MB/month  (4578 bytes each)
+  IKE re-authentication (ML-DSA-87 certs), every 4 h              5.7 MB/month  (31841 bytes each)
+  = one always-on tunnel                                         63.0 MB/month
+  control-plane polling, before: full netmap every 30 s         2366.0 MB/month  (27384 bytes each)
+  control-plane polling, now: long-poll, 10 min, no change         9.1 MB/month  (2101 bytes each, new TCP connection)
+  appliance total with 2 always-on tunnels (control + 1 server), idle: 135 MB/month (was 2492 MB/month)

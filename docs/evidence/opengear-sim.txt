@@ -1,0 +1,76 @@
+== carrier network (wired LAN 10.99.0.0/24, cellular 10.98.0.0/24)
+== appliances
+  og-cm8100: ARMv7 stage not built; simulating the CM8100 with x86 binaries (resource limits still apply)
+== 1. built-in IPsec owns 500/4500, pqmesh runs on 4510/4511
+  PASS  og-om2200: ogsim holds udp/500+4500, charon listens on udp/4510+4511
+  PASS  og-cm8100: ogsim holds udp/500+4500, charon listens on udp/4510+4511
+== 2. mesh connectivity through CNSA 2.0 tunnels
+  PASS  node-a -> 100.96.0.4
+  PASS  node-a -> 100.96.0.5
+  PASS  og-om2200 -> 100.96.0.1
+  PASS  og-cm8100 -> 100.96.0.1
+  PASS  og-om2200 -> 100.96.0.5
+  PASS  og-cm8100 -> 100.96.0.2
+== 3. pqverify on the appliances
+  PASS  og-om2200: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+  PASS  og-cm8100: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+== 4. firewall reload wipes the anti-spoof rule; the agent restores it
+  PASS  og-om2200: rule flushed by the reload and reinstalled by pqmeshd (heal interval 2s)
+== 5. cellular failover (wired WAN down) with MOBIKE
+  og-om2200: eth0 down at 09:26:44; traffic must move to wwan0 (10.98.0.21)
+  PASS  og-om2200: tunnel survived failover (0.666667% packet loss over 30 s); control now sees remote-host=10.98.0.21
+  PASS  og-om2200: agent reported its new endpoint; control updated the netmap
+  PASS  og-om2200 after failover: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+== 6. wire: both carrier networks, no plaintext, CNSA 2.0 on every IKE SA
+  PASS  wire: result: COMPLIANT  (8 pass, 0 fail, 0 warn, 2 info)
+== 7. spoofing: plaintext packet claiming node-a's overlay address
+  PASS  og-cm8100: spoofed overlay-source packet dropped by the anti-spoof rule
+== 8. 5G backhaul: carrier-grade NAT, latency, loss, small path MTU, outage
+  radio: ogsim radio: 09:27:22 radio c-og-om2200 <-> j-og-om2200: delay 30ms +/- 10ms, loss 1.00%, path MTU 1428, drop fragments true
+  carrier NAT: 10.98.0.0/24 -> 10.99.0.254 (random ports, UDP mappings expire after 30 s idle, no inbound)
+  og-om2200: modem re-attached as 10.98.0.31 behind the carrier NAT at 09:27:23
+  PASS  og-om2200: tunnels followed the re-attach behind CGNAT in 1 s (control sees 10.99.0.254:39794, NAT detected)
+  PASS  control -> og-om2200, node-a -> og-om2200 (dialled out by keep-up) and og-om2200 -> control all answer; RTT 63.556 ms, 0% packet loss
+  PASS  4 MB each way over 5G: up 33.51 Mbit/s, 31 retransmits; down 16.76 Mbit/s, 41 retransmits; 0 packets over the 1428-byte path, 0 fragments (MTU 1280)
+  5G data budget for one appliance (IP bytes on the radio link, measured)
+    idle tunnel (NAT keepalive 20 s + DPD 30 s), per tunnel       54.0 MB/month  (18756 bytes / 300 s over 3 tunnels)
+    CHILD_SA rekey with ML-KEM-1024, hourly                         3.3 MB/month  (4578 bytes each)
+    IKE re-authentication (ML-DSA-87 certs), every 4 h              5.7 MB/month  (31841 bytes each)
+    = one always-on tunnel                                         63.0 MB/month
+    control-plane polling, before: full netmap every 30 s         2366.0 MB/month  (27384 bytes each)
+    control-plane polling, now: long-poll, 10 min, no change         9.1 MB/month  (2101 bytes each, new TCP connection)
+    appliance total with 2 always-on tunnels (control + 1 server), idle: 135 MB/month (was 2492 MB/month)
+  PASS  long-poll costs 2101 bytes per period vs 27384 bytes per legacy poll (see /tmp/pqmesh-lab/5g-budget.txt)
+  outage starts 09:33:23
+  outage ends 09:34:23
+  PASS  after the 60 s outage, control reached og-om2200 in 44 s and node-a in 45 s, no manual action (carrier NAT re-mapped it: port 39794 -> 57071)
+  PASS  og-om2200: control-plane change applied 2 s after it was made (long-poll survived the outage)
+  PASS  og-om2200 on 5G: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+  radio counters: {"downlink":{"fragments_dropped":0,"ip_bytes":4874674,"lost":57,"outage_dropped":3,"packets":4821,"too_big":0},"time":"2026-12-15T14:35:08.754514564Z","uplink":{"fragments_dropped":0,"ip_bytes":4935044,"lost":58,"outage_dropped":30,"packets":5525,"too_big":0}}
+
+Opengear simulator summary
+PASS  og-om2200: ogsim holds udp/500+4500, charon listens on udp/4510+4511
+PASS  og-cm8100: ogsim holds udp/500+4500, charon listens on udp/4510+4511
+PASS  node-a -> 100.96.0.4
+PASS  node-a -> 100.96.0.5
+PASS  og-om2200 -> 100.96.0.1
+PASS  og-cm8100 -> 100.96.0.1
+PASS  og-om2200 -> 100.96.0.5
+PASS  og-cm8100 -> 100.96.0.2
+PASS  og-om2200: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+PASS  og-cm8100: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+PASS  og-om2200: rule flushed by the reload and reinstalled by pqmeshd (heal interval 2s)
+PASS  og-om2200: tunnel survived failover (0.666667% packet loss over 30 s); control now sees remote-host=10.98.0.21
+PASS  og-om2200: agent reported its new endpoint; control updated the netmap
+PASS  og-om2200 after failover: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+PASS  wire: result: COMPLIANT  (8 pass, 0 fail, 0 warn, 2 info)
+PASS  og-cm8100: spoofed overlay-source packet dropped by the anti-spoof rule
+PASS  og-om2200: tunnels followed the re-attach behind CGNAT in 1 s (control sees 10.99.0.254:39794, NAT detected)
+PASS  control -> og-om2200, node-a -> og-om2200 (dialled out by keep-up) and og-om2200 -> control all answer; RTT 63.556 ms, 0% packet loss
+PASS  4 MB each way over 5G: up 33.51 Mbit/s, 31 retransmits; down 16.76 Mbit/s, 41 retransmits; 0 packets over the 1428-byte path, 0 fragments (MTU 1280)
+PASS  long-poll costs 2101 bytes per period vs 27384 bytes per legacy poll (see /tmp/pqmesh-lab/5g-budget.txt)
+PASS  after the 60 s outage, control reached og-om2200 in 44 s and node-a in 45 s, no manual action (carrier NAT re-mapped it: port 39794 -> 57071)
+PASS  og-om2200: control-plane change applied 2 s after it was made (long-poll survived the outage)
+PASS  og-om2200 on 5G: result: COMPLIANT  (29 pass, 0 fail, 0 warn, 2 info)
+23 passed, 0 failed
+SUMMARY: 23 passed, 0 failed

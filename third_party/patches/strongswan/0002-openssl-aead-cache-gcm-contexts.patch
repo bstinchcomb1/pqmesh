@@ -1,0 +1,209 @@
+From: pqmesh
+Subject: [PATCH] openssl: cache keyed AES-GCM contexts and fetch the cipher once
+
+openssl_aead.c allocated a new EVP_CIPHER_CTX, implicitly fetched the
+cipher from the provider (OpenSSL 3) and re-ran the AES key schedule and
+GHASH setup for every single message. With libipsec that is once per ESP
+packet. Fetch the cipher once at creation (honoring default properties,
+i.e. fips=yes) and, for GCM, key one context per direction in set_key()
+and only re-arm it with the new nonce per message (serialized by a
+mutex). CCM and ChaCha20-Poly1305 keep the previous per-message path.
+
+No change to the bytes on the wire; verified against an independent
+AES-GCM implementation (pqverify wire check decrypts the lab capture).
+Upstream candidate.
+---
+diff --git a/src/libstrongswan/plugins/openssl/openssl_aead.c b/src/libstrongswan/plugins/openssl/openssl_aead.c
+index 9a84811..bf42202 100644
+--- a/src/libstrongswan/plugins/openssl/openssl_aead.c
++++ b/src/libstrongswan/plugins/openssl/openssl_aead.c
+@@ -20,6 +20,7 @@
+ 
+ #include <openssl/evp.h>
+ #include <crypto/iv/iv_gen_seq.h>
++#include <threading/mutex.h>
+ 
+ /* the generic AEAD identifiers were added with 1.1.0 */
+ #ifndef EVP_CTRL_AEAD_SET_IVLEN
+@@ -81,13 +82,33 @@ struct private_aead_t {
+ 	 * The cipher to use
+ 	 */
+ 	const EVP_CIPHER *cipher;
++
++#if OPENSSL_VERSION_NUMBER >= 0x30000000L
++	/**
++	 * Explicitly fetched cipher (OpenSSL 3), avoids an implicit provider
++	 * fetch on every operation
++	 */
++	EVP_CIPHER *fetched;
++#endif
++
++	/**
++	 * GCM only: contexts keyed once in set_key() and re-armed with a new
++	 * nonce per message (index 0 decrypt, 1 encrypt), instead of allocating
++	 * a context and redoing the AES key schedule/GHASH setup per packet
++	 */
++	EVP_CIPHER_CTX *ctx[2];
++
++	/**
++	 * Serializes use of the cached contexts
++	 */
++	mutex_t *mutex;
+ };
+ 
+ /**
+  * Do the actual en/decryption in an EVP context
+  */
+-static bool crypt_data(private_aead_t *this, chunk_t data, chunk_t assoc,
+-					   chunk_t iv, u_char *out, int enc)
++static bool crypt_data_uncached(private_aead_t *this, chunk_t data,
++								chunk_t assoc, chunk_t iv, u_char *out, int enc)
+ {
+ 	EVP_CIPHER_CTX *ctx;
+ 	u_char nonce[NONCE_LEN];
+@@ -143,6 +164,96 @@ done:
+ 	return success;
+ }
+ 
++/**
++ * GCM fast path using the cached, already keyed context for this direction
++ */
++static bool crypt_data_cached(private_aead_t *this, chunk_t data,
++							  chunk_t assoc, chunk_t iv, u_char *out, int enc)
++{
++	EVP_CIPHER_CTX *ctx;
++	u_char nonce[NONCE_LEN];
++	bool success = FALSE;
++	int len;
++
++	memcpy(nonce, this->salt, this->salt_size);
++	memcpy(nonce + this->salt_size, iv.ptr, IV_LEN);
++
++	this->mutex->lock(this->mutex);
++	ctx = this->ctx[enc];
++	if (!EVP_CipherInit_ex(ctx, NULL, NULL, NULL, nonce, enc))
++	{	/* new nonce, the key schedule is kept */
++		goto done;
++	}
++	if (!enc && !EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, this->icv_size,
++									 data.ptr + data.len))
++	{
++		goto done;
++	}
++	if (assoc.len && !EVP_CipherUpdate(ctx, NULL, &len, assoc.ptr, assoc.len))
++	{
++		goto done;
++	}
++	if (!EVP_CipherUpdate(ctx, out, &len, data.ptr ?: out, data.len) ||
++		!EVP_CipherFinal_ex(ctx, out + len, &len))
++	{	/* fails if the ICV is incorrect on decryption */
++		goto done;
++	}
++	if (enc && !EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, this->icv_size,
++									out + data.len))
++	{
++		goto done;
++	}
++	success = TRUE;
++
++done:
++	this->mutex->unlock(this->mutex);
++	return success;
++}
++
++/**
++ * (Re-)key the cached GCM contexts, returns FALSE if not applicable
++ */
++static bool init_cached(private_aead_t *this)
++{
++	int enc;
++
++	if (EVP_CIPHER_mode(this->cipher) != EVP_CIPH_GCM_MODE)
++	{
++		return FALSE;
++	}
++	for (enc = 0; enc <= 1; enc++)
++	{
++		if (!this->ctx[enc])
++		{
++			this->ctx[enc] = EVP_CIPHER_CTX_new();
++		}
++		if (!this->ctx[enc] ||
++			!EVP_CipherInit_ex(this->ctx[enc], this->cipher, NULL, NULL, NULL,
++							   enc) ||
++			!EVP_CIPHER_CTX_ctrl(this->ctx[enc], EVP_CTRL_AEAD_SET_IVLEN,
++								 this->salt_size + IV_LEN, NULL) ||
++			!EVP_CipherInit_ex(this->ctx[enc], NULL, NULL, this->key.ptr, NULL,
++							   enc))
++		{
++			return FALSE;
++		}
++	}
++	return TRUE;
++}
++
++/**
++ * Do the actual en/decryption
++ */
++static bool crypt_data(private_aead_t *this, chunk_t data, chunk_t assoc,
++					   chunk_t iv, u_char *out, int enc)
++{
++	if (this->ctx[enc])
++	{
++		return crypt_data_cached(this, data, assoc, iv, out, enc);
++	}
++	return crypt_data_uncached(this, data, assoc, iv, out, enc);
++}
++
+ METHOD(aead_t, encrypt, bool,
+ 	private_aead_t *this, chunk_t plain, chunk_t assoc, chunk_t iv,
+ 	chunk_t *encrypted)
+@@ -224,6 +335,14 @@ METHOD(aead_t, set_key, bool,
+ 	}
+ 	memcpy(this->salt, key.ptr + key.len - this->salt_size, this->salt_size);
+ 	memcpy(this->key.ptr, key.ptr, this->key.len);
++	this->mutex->lock(this->mutex);
++	if (!init_cached(this))
++	{	/* fall back to per-message contexts */
++		EVP_CIPHER_CTX_free(this->ctx[0]);
++		EVP_CIPHER_CTX_free(this->ctx[1]);
++		this->ctx[0] = this->ctx[1] = NULL;
++	}
++	this->mutex->unlock(this->mutex);
+ 	return TRUE;
+ }
+ 
+@@ -231,6 +350,12 @@ METHOD(aead_t, destroy, void,
+ 	private_aead_t *this)
+ {
+ 	chunk_clear(&this->key);
++	EVP_CIPHER_CTX_free(this->ctx[0]);
++	EVP_CIPHER_CTX_free(this->ctx[1]);
++#if OPENSSL_VERSION_NUMBER >= 0x30000000L
++	EVP_CIPHER_free(this->fetched);
++#endif
++	this->mutex->destroy(this->mutex);
+ 	this->iv_gen->destroy(this->iv_gen);
+ 	free(this);
+ }
+@@ -363,8 +488,20 @@ aead_t *openssl_aead_create(encryption_algorithm_t algo,
+ 		return NULL;
+ 	}
+ 
++#if OPENSSL_VERSION_NUMBER >= 0x30000000L
++	/* fetch the implementation once (honoring default properties such as
++	 * fips=yes) instead of implicitly on every EVP_CipherInit_ex() */
++	this->fetched = EVP_CIPHER_fetch(NULL, EVP_CIPHER_get0_name(this->cipher),
++									 NULL);
++	if (this->fetched)
++	{
++		this->cipher = this->fetched;
++	}
++#endif
++
+ 	this->key = chunk_alloc(key_size);
+ 	this->iv_gen = iv_gen_seq_create();
++	this->mutex = mutex_create(MUTEX_TYPE_DEFAULT);
+ 
+ 	return &this->public;
+ }

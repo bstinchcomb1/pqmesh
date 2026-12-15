@@ -1,0 +1,109 @@
+# pqmesh strongswan.conf — FIPS-only, CNSA 2.0 profile
+#
+# Rendered by the installer / Docker entrypoint. Placeholders:
+#   @KERNEL@   kernel backend plugins, e.g. "kernel-netlink" (Linux kernel XFRM)
+#              or "kernel-netlink kernel-libipsec" (userspace ESP over TUN;
+#              Docker/Opengear, macOS)
+#   @PORT@ / @PORT_NATT@   IKE ports (default 500/4500; move them if the host
+#              already runs IPsec, e.g. an Opengear appliance's own tunnels)
+#   @RUNDIR@   runtime dir for the VICI socket
+#   @RTABLE@   routing table for peer routes (220; 0 = main table)
+
+charon {
+    # Explicit plugin list: the openssl plugin is the ONLY crypto provider.
+    # pqverify fails if anything else providing crypto is loaded.
+    load = nonce pem pkcs8 x509 openssl constraints revocation pubkey counters @KERNEL@ socket-default vici updown
+
+    port = @PORT@
+    port_nat_t = @PORT_NATT@
+
+    # ML-DSA-87: 2592-byte public keys, 4627-byte signatures. IKE_AUTH carries
+    # a certificate + AUTH signature (~12.5 KB) in RFC 7383 fragments.
+    max_packet = 20000
+    fragment_size = 1280
+
+    # Routes to peers go into table 220 (+ a policy rule) by default. 0 puts
+    # them in the main table, for environments without FIB rule support.
+    routing_table = @RTABLE@
+
+    # Throughput (docs/PERFORMANCE.md): a 1024-packet replay window tolerates
+    # the reordering that multi-queue NICs/RSS cause at multi-Gbit/s (kernel
+    # data plane; libipsec uses a fixed 128-packet window).
+    replay_window = 1024
+
+    # IKE SAs are reauthenticated (fresh IKE_SA_INIT + IKE_INTERMEDIATE) rather
+    # than rekeyed; make-before-break avoids traffic loss during reauth.
+    make_before_break = yes
+
+    # Retransmissions (IKE requests, including dead-peer probes). About the
+    # same patience as strongSwan's default (~2.5 minutes before a peer is
+    # declared dead), but the first retry comes after 2 s instead of 4 s (a
+    # handshake is ~25 packets, so on a lossy radio link one is often lost) and
+    # no gap is longer than 20 s, so a tunnel resumes within ~20 s of a
+    # cellular link coming back instead of up to 75 s.
+    retransmit_timeout = 2.0
+    retransmit_base = 1.8
+    retransmit_limit = 20
+    retransmit_tries = 10
+
+    # Never send or accept anything outside the configured proposals.
+    prefer_configured_proposals = yes
+    accept_private_algs = no
+    signature_authentication = yes
+    signature_authentication_constraints = yes
+    follow_redirects = no
+    send_vendor_id = no
+    cisco_unity = no
+    # Ephemeral keys are never reused (CNSA 2.0 IPsec profile, SP 800-56A).
+    # (strongSwan generates a fresh KE object per exchange by default.)
+
+    plugins {
+        openssl {
+            # Load the OpenSSL FIPS provider (+ base provider for encoders) and
+            # refuse to start if it is unavailable. The default/legacy
+            # providers are never loaded.
+            fips_mode = 1
+        }
+        vici {
+            socket = unix://@RUNDIR@/charon.vici
+        }
+        kernel-libipsec {
+            allow_peer_ts = no
+        }
+        kernel-netlink {
+            # Overlay routes: MTU/MSS sized so a full packet plus ESP-in-UDP
+            # overhead (~65 bytes over IPv4, ~85 over IPv6) fits the underlay
+            # path without IP fragmentation, which carrier NAT often drops.
+            # 1400 suits a 1500-byte wired path; use 1280 on cellular backhaul
+            # (paths of 1428-1450 bytes are common). Set PQMESH_MTU / --mtu.
+            mtu = @MTU@
+            mss = @MSS@
+        }
+    }
+
+    filelog {
+        stderr {
+            default = 1
+            ike = 1
+            cfg = 1
+            lib = 1
+            time_format = %F %T
+        }
+    }
+}
+
+swanctl {
+    load = pem pkcs8 x509 openssl
+}
+
+pki {
+    load = pem pkcs8 x509 openssl
+}
+
+libstrongswan {
+    plugins {
+        openssl {
+            fips_mode = 1
+        }
+    }
+}

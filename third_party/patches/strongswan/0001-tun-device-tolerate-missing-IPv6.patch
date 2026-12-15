@@ -1,0 +1,43 @@
+From: pqmesh
+Subject: [PATCH] tun_device: tolerate missing IPv6 (containers/kernels without IPv6)
+
+kernel-libipsec refused to start when an AF_INET6 socket could not be
+opened, and libipsec worker threads then crashed during teardown. Keep the
+TUN device usable for IPv4 and reject only IPv6 address assignment.
+Upstream candidate: resolves the FIXME in tun_device.c.
+---
+diff --git a/src/libstrongswan/networking/tun_device.c b/src/libstrongswan/networking/tun_device.c
+index 34785fe..15d6e5b 100644
+--- a/src/libstrongswan/networking/tun_device.c
++++ b/src/libstrongswan/networking/tun_device.c
+@@ -326,6 +326,12 @@ METHOD(tun_device_t, set_address, bool,
+ 			}
+ 			break;
+ 		case AF_INET6:
++			if (this->sock_v6 < 0)
++			{
++				DBG1(DBG_LIB, "IPv6 unavailable, can't set IPv6 address on %s",
++					 this->if_name);
++				return FALSE;
++			}
+ 			if (!set_address_v6(this, addr, netmask))
+ 			{
+ 				return FALSE;
+@@ -672,13 +678,13 @@ tun_device_t *tun_device_create(const char *name_tmpl)
+ 		destroy(this);
+ 		return NULL;
+ 	}
+-	/* FIXME: allow this to fail? (just ignore IPv6 addrs later?) */
++	/* IPv6 may be unavailable (kernels built without it, some containers);
++	 * keep the TUN device usable for IPv4 and reject IPv6 addresses later */
+ 	this->sock_v6 = socket(AF_INET6, SOCK_DGRAM, 0);
+ 	if (this->sock_v6 < 0)
+ 	{
+-		DBG1(DBG_LIB, "failed to open IPv6 socket to configure TUN device");
+-		destroy(this);
+-		return NULL;
++		DBG1(DBG_LIB, "failed to open IPv6 socket to configure TUN device, "
++			 "IPv6 disabled on %s", this->if_name);
+ 	}
+ 	return &this->public;
+ }

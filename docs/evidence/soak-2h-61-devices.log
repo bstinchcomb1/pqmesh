@@ -1,0 +1,117 @@
+21:01:48 soak: 10 servers + 50 5G appliances + control, 120 min, key rotation x24 (reauth 600s, rekey 150s)
+21:01:52 servers up; enrolling appliances
+21:03:12 all 61 devices started; settling 120 s
+21:07:12 chaos: outage o03 67s
+21:08:42 chaos: crash-charon o03 kill -9
+21:10:12 progress: 295 checks, 100.000% pass, 2 injected failures
+21:10:13 chaos: outage o39 119s
+21:11:43 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:13:13 chaos: outage o38 84s
+21:13:43 chaos: acl clear full mesh
+21:14:43 chaos: renew o01 pqmesh-control renew
+21:15:12 progress: 484 checks, 100.000% pass, 7 injected failures
+21:16:14 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:17:44 chaos: renew o24 pqmesh-control renew
+21:18:14 chaos: acl clear full mesh
+21:19:15 chaos: crash-charon o48 kill -9
+21:20:12 progress: 673 checks, 100.000% pass, 11 injected failures
+21:20:45 chaos: reattach o37 10.121.1.37/16->10.121.2.37/16
+21:22:15 chaos: outage o05 77s
+21:23:46 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:25:12 progress: 901 checks, 100.000% pass, 14 injected failures
+21:25:16 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:25:46 chaos: acl clear full mesh
+21:26:47 chaos: crash-charon s10 kill -9
+21:27:16 chaos: acl clear full mesh
+21:28:17 chaos: churn o31 removed; o51 enrols
+21:29:56 chaos: outage o08 90s
+21:30:12 progress: 1084 checks, 100.000% pass, 20 injected failures
+21:31:27 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:32:57 chaos: outage o14 105s
+21:33:27 chaos: acl clear full mesh
+21:34:27 chaos: renew s10 pqmesh-control renew
+21:35:12 progress: 1250 checks, 100.000% pass, 24 injected failures
+21:35:58 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:37:28 chaos: reattach o33 10.121.1.33/16->10.121.2.33/16
+21:37:58 chaos: acl clear full mesh
+21:38:58 chaos: outage o26 88s
+21:40:12 progress: 1470 checks, 100.000% pass, 28 injected failures
+21:40:28 chaos: fwreload o20 iptables -t raw -F
+21:41:59 chaos: crash-agent s09 kill -9
+21:43:29 chaos: crash-agent s03 kill -9
+21:44:59 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:45:12 progress: 1748 checks, 100.000% pass, 32 injected failures
+21:46:29 chaos: outage o10 102s
+21:46:59 chaos: acl clear full mesh
+21:47:59 chaos: churn o51 removed; o52 enrols
+21:49:37 chaos: outage o04 92s
+21:50:12 progress: 1950 checks, 100.000% pass, 36 injected failures
+21:51:07 chaos: renew o38 pqmesh-control renew
+21:52:38 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+21:54:08 chaos: outage o23 72s
+21:54:38 chaos: acl clear full mesh
+21:55:12 progress: 2128 checks, 100.000% pass, 40 injected failures
+21:55:38 chaos: reattach o23 10.121.1.23/16->10.121.2.23/16
+21:57:09 chaos: churn o44 removed; o53 enrols
+21:58:47 chaos: outage o20 99s
+22:00:12 progress: 2390 checks, 100.000% pass, 43 injected failures
+22:00:17 chaos: crash-agent o19 kill -9
+22:01:47 chaos: outage o23 60s
+22:03:19 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+22:04:50 chaos: outage o53 87s
+22:05:12 progress: 2637 checks, 100.000% pass, 47 injected failures
+22:05:20 chaos: acl clear full mesh
+22:06:20 chaos: control-restart control kill -9 charon (container restart)
+22:07:51 chaos: reattach o10 10.121.1.10/16->10.121.2.10/16
+22:09:21 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+22:10:12 progress: 2678 checks, 100.000% pass, 51 injected failures
+22:10:51 chaos: churn o40 removed; o54 enrols
+22:11:21 chaos: acl clear full mesh
+22:12:26 chaos: crash-agent o52 kill -9
+22:13:56 chaos: renew s08 pqmesh-control renew
+22:15:12 progress: 2933 checks, 100.000% pass, 55 injected failures
+22:15:27 chaos: crash-charon s05 kill -9
+22:16:57 chaos: renew o28 pqmesh-control renew
+22:18:28 chaos: crash-charon s07 kill -9
+22:19:58 chaos: churn o11 removed; o55 enrols
+22:20:12 progress: 3169 checks, 100.000% pass, 59 injected failures
+22:21:39 chaos: crash-agent s10 kill -9
+22:23:09 chaos: reattach o20 10.121.1.20/16->10.121.2.20/16
+22:24:39 chaos: outage o50 71s
+22:25:13 progress: 3440 checks, 100.000% pass, 62 injected failures
+22:26:09 chaos: outage o09 62s
+22:27:40 chaos: outage o38 98s
+22:29:10 chaos: fwreload o38 iptables -t raw -F
+22:30:13 progress: 3748 checks, 100.000% pass, 65 injected failures
+22:30:40 chaos: churn o43 removed; o56 enrols
+22:32:19 chaos: fwreload o21 iptables -t raw -F
+22:33:49 chaos: renew s03 pqmesh-control renew
+22:35:13 progress: 4093 checks, 100.000% pass, 68 injected failures
+22:35:19 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+22:36:49 chaos: crash-agent s05 kill -9
+22:37:19 chaos: acl clear full mesh
+22:38:19 chaos: reattach o42 10.121.1.42/16->10.121.2.42/16
+22:39:49 chaos: renew o48 pqmesh-control renew
+22:40:13 progress: 4318 checks, 100.000% pass, 73 injected failures
+22:41:20 chaos: outage o04 115s
+22:42:50 chaos: outage o06 82s
+22:44:20 chaos: outage o29 63s
+22:45:13 progress: 4611 checks, 100.000% pass, 76 injected failures
+22:45:50 chaos: outage o27 62s
+22:47:20 chaos: fwreload o50 iptables -t raw -F
+22:48:50 chaos: acl restrict tag:opengear<->tag:jump, tag:server<->tag:server
+22:50:13 progress: 4915 checks, 100.000% pass, 79 injected failures
+22:50:20 chaos: reattach o19 10.121.1.19/16->10.121.2.19/16
+22:50:50 chaos: acl clear full mesh
+22:51:51 chaos: renew s05 pqmesh-control renew
+22:53:21 chaos: renew o32 pqmesh-control renew
+22:54:51 chaos: outage o05 78s
+22:55:13 progress: 5218 checks, 100.000% pass, 84 injected failures
+22:56:22 chaos: outage o56 119s
+22:57:52 chaos: outage o01 90s
+22:59:22 chaos: outage o49 102s
+23:00:13 progress: 5507 checks, 100.000% pass, 87 injected failures
+23:00:52 chaos: fwreload o45 iptables -t raw -F
+23:02:22 chaos: outage o45 93s
+23:03:52 chaos: crash-charon o17 kill -9
+23:05:12 progress: 5823 checks, 100.000% pass, 90 injected failures

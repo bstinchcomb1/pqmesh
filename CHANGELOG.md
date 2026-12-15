@@ -1,0 +1,98 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[semantic versioning](https://semver.org/).
+
+## [0.1.0] - unreleased
+
+First public preview.
+
+### Fixed
+- At boot, `pqmeshd up` waits for charon's VICI socket (up to 5 minutes) and
+  `pqmesh-control serve` waits for its overlay address, instead of exiting and being
+  restarted by systemd.
+- The agent installs the anti-spoofing rule and dials kept-up tunnels as soon as it
+  starts, not one heal interval later, so `pqverify` right after start-up no longer
+  sees the rule missing.
+- `pqmesh-control user --name X --email Y` no longer clears X's groups.
+- `pqmesh-control sso map` refuses targets that are not `group:<name>` even while SSO
+  is off.
+
+### Added
+- Single sign-on for the admin web UI: SAML 2.0 Web Browser SSO (tested against a
+  Shibboleth-style pysaml2 IdP: signed Response, `urn:oid` attributes) and OpenID
+  Connect (authorization code + PKCE; RS/PS/ES ID tokens). IdP groups map to pqmesh
+  groups (`sso map`, `--group-prefix`), users are created at first sign-in, and
+  `--sync-groups` makes the IdP authoritative for the groups it granted. Signatures are
+  verified in the OpenSSL FIPS provider. `pqmesh-control sso`, docs/SSO.md,
+  `lab/sso-interop.sh`.
+- Programmatic group assignment: `user --add-group/--remove-group` (creates the user),
+  `group --add-user/--remove-user`, atomic `import`/`export` of the whole directory
+  (with `--dry-run`, `--prune-users`, `--prune-groups`), and the same over the admin API
+  (`POST /admin/api/groups/{name}/members`, `/admin/api/import`, `/admin/api/export`,
+  `/admin/api/audit`).
+- Manual pages `pqmesh(7)`, `pqmesh-control(8)`, `pqmeshd(8)`, `pqverify(8)`, installed
+  by the tarball installer and in the Docker image; `--help` on every command.
+- 61-device, 2-hour soak test with injected failures (`lab/soak.sh`): 100% of 5,824
+  checks passed, no leaks.
+- Users, user groups and device groups, with deny-by-default access. Devices and users
+  are isolated until a rule allows a pair. Selectors are `*`, device, `tag:`, `user:`
+  and `group:`. There are new `pqmesh-control user|group|device|access` commands, and
+  `acl --list|--remove-rule`.
+- Minimal admin web UI (users, groups, devices, rules, who-can-reach-what). Inside
+  the mesh it serves devices owned by `group:admins` members, identified by their
+  tunnel certificate with no passwords. On the control host it listens on
+  127.0.0.1:8081. It has CSRF protection, an audit log (`audit.log`), and
+  `PQMESH_WEB_UI=off` to disable it.
+- CNSA 2.0 mesh: ECP-384 + ML-KEM-1024 (IKE_INTERMEDIATE), ML-DSA-87 authentication,
+  AES-256-GCM ESP with ML-KEM-1024 PFS, HMAC-SHA2-384 PRF.
+- OpenSSL FIPS Provider 3.5.9 (CMVP #5586) as the only crypto module; strongSwan 6.2.0
+  built with no crypto plugins of its own.
+- `pqmesh-control`: ML-DSA-87 CA, out-of-band enrolment, overlay IPAM, tag ACLs, node
+  removal, netmap API reachable only through the tunnels.
+- `pqmeshd`: applies and follows netmaps, self-heals (lost connections, anti-spoof
+  rule, fail-closed overlay route), endpoint reporting, `status`.
+- `pqverify`: host, daemon, config, live-SA, certificate, anti-spoofing, fail-closed
+  and on-the-wire checks; JSON reports (with a top-level `compliant` flag).
+- Docker image (amd64, arm64, arm/v7), Opengear compose file, systemd units,
+  release tarballs with an installer.
+- netns lab, downgrade negative test, Opengear simulator (OM2200 + CM8100 with real
+  ARMv7 binaries), throughput benchmark.
+- strongSwan patches: IPv6-less TUN devices; cached AES-GCM contexts in the openssl
+  plugin (throughput); NAT mapping baseline from IKE_SA_INIT, so an appliance notices
+  that the carrier NAT re-mapped it after an outage and moves its SAs with MOBIKE
+  straight away, instead of waiting minutes for dead-peer timeouts.
+- The side that keeps a tunnel up re-authenticates it first, so it stays the IKE
+  initiator and can keep moving the SA with MOBIKE.
+- Throughput tuning: overlay route MTU/MSS 1400/1360, replay window 1024, child SAs
+  rekey before ESP sequence wrap; `lab/bench.sh`; docs/PERFORMANCE.md.
+- Cellular (5G/LTE) backhaul support: agents long-poll the control server, so changes
+  arrive within about a second. An idle node sends one ~300-byte request per 10 min,
+  where the old 30 s polling downloaded ~21 KB each time. Netmap updates leave out the
+  PEMs the agent already holds, and are gzip-compressed. Always-on tunnels
+  (`--keep-up`, `PQMESH_KEEP_UP`; the control node is always kept up) dial out from
+  behind carrier-grade NAT and redial after outages. Peers are accepted from any
+  source address after their known endpoints. The overlay MTU is configurable
+  (`PQMESH_MTU`, `install.sh --mtu`; 1280 for cellular).
+- Automatic certificate renewal. `pqmesh-control serve` re-issues node certificates
+  30 days before expiry for the same key, and `pqmesh-control renew` does it by hand.
+  Agents accept a renewed certificate only if it is for the key the node holds.
+  pqverify warns 14 days before expiry.
+- Docker HEALTHCHECK is now a cheap liveness check every minute. The full pqverify
+  audit runs inside the container every 15 min (`PQMESH_AUDIT_INTERVAL`), and its
+  result decides health.
+- `ogsim radio` (userspace 5G link emulator) and simulator stage 8: carrier-grade NAT,
+  latency, loss, path MTU, outage, measured data budget.
+- `lab/scenarios.sh` (ACL propagation, removal, operator wipes, charon restart,
+  classical CSR refusal, API exposure), `lab/systemd-deploy.sh` (real systemd, two
+  hosts), and `scripts/validate-all.sh`, which runs every check and writes a report.
+- Offline/air-gapped builds (`third_party/vendor-sources.sh`) with commit-pinned
+  sources; cross builds for armv7/arm64 (`CROSS=`, `DESTDIR=`).
+
+### Security
+- The CA only issues certificates for ML-DSA-87 CSRs; classical CSRs are refused.
+- Overlay traffic fails closed (unreachable route), so it can no longer leak to the
+  default route before a tunnel exists.
+- Node names, tags, endpoints and ACL selectors are validated (path traversal in
+  `sign`).

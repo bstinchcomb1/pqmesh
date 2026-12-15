@@ -1,0 +1,159 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: go (fmt, vet, test, cross-compile, vuln)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go vet ./...
+      - name: unit tests (race)
+        run: go test -race -count=1 ./...
+      - name: cross-compile
+        run: |
+          for t in linux/amd64 linux/arm64 linux/arm/7 darwin/arm64 darwin/amd64 windows/amd64 freebsd/amd64; do
+            IFS=/ read -r os arch arm <<<"$t"
+            echo "== $t"; GOOS=$os GOARCH=$arch GOARM=$arm go build -o /dev/null ./cmd/... ./tools/...
+          done
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  shell:
+    name: shellcheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq shellcheck mandoc
+      - run: shellcheck -S warning third_party/*.sh scripts/*.sh lab/*.sh deploy/docker/entrypoint.sh
+      - name: man pages
+        run: mandoc -T lint -W warning man/*
+
+  lab:
+    name: lab (${{ matrix.dataplane }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        dataplane: [libipsec, mixed, kernel]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
+            iproute2 iptables tcpdump jq iperf3 python3 ethtool conntrack \
+            xmlsec1 libxml2-utils python3-pysaml2 python3-jwcrypto python3-requests
+      - name: cache toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/pqmesh
+          key: toolchain-lab-${{ runner.os }}-${{ hashFiles('third_party/**') }}
+      - name: build OpenSSL FIPS provider + strongSwan
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/pqmesh && sudo chown "$USER" /opt/pqmesh
+          third_party/build-openssl.sh /opt/pqmesh/openssl
+          LAB=1 third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl
+      - name: FIPS self-test on this runner
+        run: sudo env OPENSSL_CONF=/dev/null /opt/pqmesh/openssl/bin/openssl fipsinstall -module /opt/pqmesh/openssl/lib/ossl-modules/fips.so -out /opt/pqmesh/openssl/ssl/fipsmodule.cnf -self_test_onload
+      - run: make build
+      - name: lab up
+        run: sudo DATAPLANE=${{ matrix.dataplane }} lab/lab.sh up
+      - name: pqverify (nodes + wire)
+        run: sudo lab/lab.sh verify | tee verify.txt
+      - name: negative control (must detect the downgrade)
+        run: |
+          sudo lab/lab.sh negative | tee negative.txt
+          grep -q "NOT COMPLIANT" negative.txt
+      - name: operator and failure scenarios (ACLs, removal, crashes, renewal)
+        run: sudo lab/scenarios.sh | tee scenarios.txt
+      - name: single sign-on interop (pysaml2 Shibboleth-style IdP, jwcrypto OIDC)
+        if: matrix.dataplane == 'libipsec'
+        run: sudo lab/sso-interop.sh | tee sso-interop.txt
+      - name: Opengear simulator
+        if: matrix.dataplane == 'libipsec'
+        run: sudo lab/opengear-sim.sh run | tee opengear-sim.txt
+      - name: throughput (informational; also appears in the job summary)
+        run: |
+          sudo lab/bench.sh 10 | tee bench.txt
+          [ "${{ matrix.dataplane }}" = mixed ] && sudo FROM=node-a TO=control lab/bench.sh 10 | tee -a bench.txt
+          { echo "### throughput: ${{ matrix.dataplane }}"; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: logs
+        if: always()
+        run: sudo tar -C /tmp -czf lab-logs.tgz pqmesh-lab || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-${{ matrix.dataplane }}
+          path: |
+            *.txt
+            lab-logs.tgz
+
+  opengear-armv7:
+    name: Opengear CM8100 simulator (real ARMv7 binaries under QEMU)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+      - name: dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross iproute2 iptables tcpdump jq python3 iperf3 ethtool conntrack
+      - name: cache toolchains
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/pqmesh
+            /opt/pqmesh-armv7
+          key: toolchain-armv7-${{ runner.os }}-${{ hashFiles('third_party/**') }}
+      - name: build x86 + cross-build ARMv7
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/pqmesh /opt/pqmesh-armv7 && sudo chown "$USER" /opt/pqmesh /opt/pqmesh-armv7
+          third_party/build-openssl.sh /opt/pqmesh/openssl
+          third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl
+          CROSS=arm-linux-gnueabihf DESTDIR=/opt/pqmesh-armv7 third_party/build-openssl.sh /opt/pqmesh/openssl _build/arm-openssl
+          CROSS=arm-linux-gnueabihf DESTDIR=/opt/pqmesh-armv7 third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl _build/arm-strongswan
+      - run: |
+          make build
+          GOOS=linux GOARCH=arm GOARM=7 go build -o /opt/pqmesh-armv7/bin/ ./cmd/... ./tools/...
+      - name: lab + simulator
+        run: |
+          sudo env OPENSSL_CONF=/dev/null /opt/pqmesh/openssl/bin/openssl fipsinstall -module /opt/pqmesh/openssl/lib/ossl-modules/fips.so -out /opt/pqmesh/openssl/ssl/fipsmodule.cnf -self_test_onload
+          sudo SAVE_KEYS=0 lab/lab.sh up
+          sudo lab/opengear-sim.sh run | tee opengear-sim-armv7.txt
+          grep -q "ARMv7 binaries under qemu-arm" opengear-sim-armv7.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opengear-armv7
+          path: opengear-sim-armv7.txt

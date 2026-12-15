@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The pqmesh Authors
+
+// Package agent applies a NetMap to the local charon over VICI and keeps it
+// in sync with the control server.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bstinchcomb1/pqmesh/internal/netmap"
+	"github.com/bstinchcomb1/pqmesh/internal/swancfg"
+	"github.com/bstinchcomb1/pqmesh/internal/vici"
+)
+
+// Agent holds the node's local configuration.
+type Agent struct {
+	VICI    string // VICI URI
+	KeyPath string // ML-DSA-87 private key (PKCS#8 PEM, seed-only)
+	Opts    swancfg.Options
+	Log     *slog.Logger
+
+	// dial backoff per kept-up connection (EnsureUp)
+	dials map[string]*dialState
+}
+
+type dialState struct {
+	next  time.Time
+	delay time.Duration
+}
+
+// Backoff for redialling a kept-up peer that keeps refusing (for example it
+// does not know this node yet, or a misconfiguration): 2 s doubling to 5 min,
+// so a cellular link is not spent on handshakes that cannot succeed.
+const (
+	dialBackoffMin = 2 * time.Second
+	dialBackoffMax = 5 * time.Minute
+)
+
+func (a *Agent) log() *slog.Logger {
+	if a.Log == nil {
+		return slog.Default()
+	}
+	return a.Log
+}
+
+// Apply loads the key, CA, and one connection per peer; it terminates and
+// unloads pqmesh connections for peers that disappeared from the netmap.
+func (a *Agent) Apply(m *netmap.NetMap) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return fmt.Errorf("connect to charon: %w", err)
+	}
+	defer c.Close()
+
+	key, err := os.ReadFile(a.KeyPath)
+	if err != nil {
+		return err
+	}
+	if _, err := c.Command("load-key", vici.NewMessage().Set("type", "any").Set("data", string(key))); err != nil {
+		return fmt.Errorf("load-key: %w", err)
+	}
+	if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509").Set("flag", "CA").Set("data", m.CAPEM)); err != nil {
+		return fmt.Errorf("load-cert CA: %w", err)
+	}
+
+	want := swancfg.Conns(m, a.Opts)
+	names := make([]string, 0, len(want))
+	for n := range want {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, err := c.Command("load-conn", vici.NewMessage().Set(name, want[name])); err != nil {
+			return fmt.Errorf("load-conn %s: %w", name, err)
+		}
+	}
+
+	have, err := c.Command("get-conns", nil)
+	if err != nil {
+		return fmt.Errorf("get-conns: %w", err)
+	}
+	for _, name := range have.List("conns") {
+		if strings.HasPrefix(name, swancfg.ConnPrefix) && want[name] == nil {
+			// unload-conn leaves established SAs alone: close them first.
+			_, _ = c.Command("terminate", vici.NewMessage().Set("ike", name).Set("force", "yes").Set("timeout", "-1"))
+			if _, err := c.Command("unload-conn", vici.NewMessage().Set("name", name)); err != nil {
+				return fmt.Errorf("unload-conn %s: %w", name, err)
+			}
+			a.log().Info("removed peer", "conn", name)
+		}
+	}
+	a.log().Info("applied netmap", "version", m.Version, "self", m.Self.Name, "overlay", m.Self.OverlayIP.String(), "peers", len(m.Peers))
+	return nil
+}
+
+// Missing reports desired connections that charon does not currently have
+// (charon restarted, or an operator ran `swanctl --load-conns`, which unloads
+// every connection not in its own files).
+func (a *Agent) Missing(m *netmap.NetMap) ([]string, error) {
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	have, err := c.Command("get-conns", nil)
+	if err != nil {
+		return nil, err
+	}
+	loaded := map[string]bool{}
+	for _, n := range have.List("conns") {
+		loaded[n] = true
+	}
+	var miss []string
+	for _, p := range m.SortedPeers() {
+		if !loaded[swancfg.ConnName(p.Name)] {
+			miss = append(miss, swancfg.ConnName(p.Name))
+		}
+	}
+	return miss, nil
+}
+
+// EnsureUp dials every kept-up peer (swancfg.KeptUp) that has no IKE_SA,
+// established or in progress. charon itself redials after a dead-peer timeout
+// or a close; this covers the first dial and anything charon gave up on. It
+// returns the connections it started.
+func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
+	var want []string
+	for _, p := range m.SortedPeers() {
+		if swancfg.KeptUp(m, p, a.Opts) {
+			want = append(want, swancfg.ConnName(p.Name))
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil
+	}
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	evs, err := c.Streamed("list-sas", "list-sa", vici.NewMessage().Set("noblock", "yes"))
+	if err != nil {
+		return nil, err
+	}
+	have, up := map[string]bool{}, map[string]bool{}
+	for _, ev := range evs {
+		for _, k := range ev.Keys() {
+			have[k] = true
+			if s := ev.Sub(k); s != nil && s.Str("state") == "ESTABLISHED" {
+				up[k] = true
+			}
+		}
+	}
+	if a.dials == nil {
+		a.dials = map[string]*dialState{}
+	}
+	now := time.Now()
+	var started []string
+	for _, name := range want {
+		ds := a.dials[name]
+		if up[name] {
+			delete(a.dials, name) // healthy: next failure starts from the minimum again
+			continue
+		}
+		if have[name] || (ds != nil && now.Before(ds.next)) {
+			continue
+		}
+		if ds == nil {
+			ds = &dialState{delay: dialBackoffMin}
+			a.dials[name] = ds
+		} else {
+			ds.delay = min(2*ds.delay, dialBackoffMax)
+		}
+		ds.next = now.Add(ds.delay)
+		// timeout -1: return at once, charon carries on (and retries).
+		if _, err := c.Command("initiate", vici.NewMessage().Set("child", "mesh").Set("ike", name).
+			Set("timeout", "-1").Set("init-limits", "no")); err != nil {
+			return started, fmt.Errorf("initiate %s: %w", name, err)
+		}
+		started = append(started, name)
+	}
+	return started, nil
+}
+
+// UsesLibipsec reports whether charon's IPsec backend is userspace libipsec.
+func (a *Agent) UsesLibipsec() (bool, error) {
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	st, err := c.Command("stats", nil)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range st.List("plugins") {
+		if p == "kernel-libipsec" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// EnsureOverlay assigns the node's overlay address to a local interface (so
+// it can be a traffic-selector source address) and makes the overlay range
+// fail closed: a packet for an overlay address with no tunnel (peer not yet
+// in the netmap, SA down) hits an unreachable route instead of leaking to the
+// underlay default route in plaintext. Routes to real peers live in charon's
+// table 220, which is consulted first.
+func EnsureOverlay(m *netmap.NetMap) error {
+	ip := m.Self.OverlayIP
+	var cmds [][]string
+	switch runtime.GOOS {
+	case "linux":
+		cmds = [][]string{{"ip", "addr", "replace", fmt.Sprintf("%s/%d", ip, ip.BitLen()), "dev", "lo"}}
+		if m.OverlayCIDR.IsValid() {
+			cmds = append(cmds, []string{"ip", "route", "replace", "unreachable", m.OverlayCIDR.String()})
+		}
+	case "darwin":
+		cmds = [][]string{{"ifconfig", "lo0", "alias", fmt.Sprintf("%s/%d", ip, ip.BitLen())}}
+		if m.OverlayCIDR.IsValid() {
+			cmds = append(cmds, []string{"route", "-q", "-n", "add", "-net", m.OverlayCIDR.String(), "127.0.0.1", "-reject"})
+		}
+	default:
+		return fmt.Errorf("overlay address assignment is not implemented on %s yet (see docs/PLATFORMS.md)", runtime.GOOS)
+	}
+	for _, c := range cmds {
+		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+			if runtime.GOOS == "darwin" && strings.Contains(string(out), "File exists") {
+				continue
+			}
+			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
+		}
+	}
+	return nil
+}
+
+// LocalEndpoints lists this host's usable underlay addresses: global and
+// private unicast, excluding loopback, link-local, the overlay range, and
+// container/tunnel interfaces.
+func LocalEndpoints(overlay netip.Prefix) []string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var v4, v6 []string
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if strings.HasPrefix(ifc.Name, "ipsec") || strings.HasPrefix(ifc.Name, "docker") ||
+			strings.HasPrefix(ifc.Name, "veth") || strings.HasPrefix(ifc.Name, "br-") || strings.HasPrefix(ifc.Name, "utun") {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, ad := range addrs {
+			pfx, err := netip.ParsePrefix(ad.String())
+			if err != nil {
+				continue
+			}
+			ip := pfx.Addr().Unmap()
+			if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || (overlay.IsValid() && overlay.Contains(ip)) {
+				continue
+			}
+			if ip.Is4() {
+				v4 = append(v4, ip.String())
+			} else {
+				v6 = append(v6, ip.String())
+			}
+		}
+	}
+	sort.Strings(v4)
+	sort.Strings(v6)
+	return append(v4, v6...)
+}
+
+func controlURL(m *netmap.NetMap, port int, path string) string {
+	return fmt.Sprintf("http://%s%s", netip.AddrPortFrom(m.ControlOverlayIP, uint16(port)), path)
+}
+
+// httpClient talks to the control API through the tunnel. Requests carry
+// their own deadlines (long-polls are held by the server for minutes). The
+// default transport keeps the connection open between polls and asks for
+// gzip, so an idle cellular node pays for one small request per wait period.
+var httpClient = &http.Client{}
+
+// ReportTimeout bounds an endpoint report (allows for a slow cellular link).
+const ReportTimeout = 20 * time.Second
+
+// Fetch long-polls the control API (through the tunnel) for a netmap newer
+// than m.Version. The server holds the request for up to wait; it returns
+// (nil, nil) when nothing changed. With wait == 0 it is a plain conditional
+// fetch. The agent proves it already holds the CA and its own certificate
+// (SHA-384 fingerprints), so the server leaves those ~20 KB of PEM out.
+func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) (*netmap.NetMap, error) {
+	q := url.Values{}
+	q.Set("known", strconv.Itoa(m.Version))
+	q.Set("wait", strconv.Itoa(int(wait/time.Second)))
+	q.Set("ca", netmap.PEMHash(m.CAPEM))
+	q.Set("cert", netmap.PEMHash(m.Self.CertPEM))
+	u := controlURL(m, port, "/v1/netmap?"+q.Encode())
+	ctx, cancel := context.WithTimeout(ctx, wait+30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, resp.Body) // keep the connection reusable
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("%s: %s: %s", u, resp.Status, bytes.TrimSpace(b))
+	}
+	var nm netmap.NetMap
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&nm); err != nil {
+		return nil, err
+	}
+	if nm.Self.Name != m.Self.Name || nm.Self.OverlayIP != m.Self.OverlayIP {
+		return nil, fmt.Errorf("control returned a netmap for %s/%s, expected %s/%s",
+			nm.Self.Name, nm.Self.OverlayIP, m.Self.Name, m.Self.OverlayIP)
+	}
+	if nm.CAPEM == "" { // compact form: must name the CA we already pin
+		if nm.CASHA384 == "" || nm.CASHA384 != netmap.PEMHash(m.CAPEM) {
+			return nil, fmt.Errorf("control returned a different CA certificate: refusing (re-enrol to rotate the CA)")
+		}
+		nm.CAPEM = m.CAPEM
+	}
+	if nm.CAPEM != m.CAPEM {
+		return nil, fmt.Errorf("control returned a different CA certificate: refusing (re-enrol to rotate the CA)")
+	}
+	if nm.Self.CertPEM == "" {
+		nm.Self.CertPEM = m.Self.CertPEM
+	} else if nm.Self.CertPEM != m.Self.CertPEM {
+		// A renewed certificate: accept it only for the key this node holds.
+		if err := netmap.SameKey(m.Self.CertPEM, nm.Self.CertPEM); err != nil {
+			return nil, fmt.Errorf("control sent a new certificate for this node: %w; refusing", err)
+		}
+	}
+	nm.CASHA384 = ""
+	return &nm, nm.Validate()
+}
+
+// ReportEndpoints tells the control server where this node can be reached.
+func ReportEndpoints(ctx context.Context, m *netmap.NetMap, port int, eps []string) error {
+	b, _ := json.Marshal(map[string][]string{"endpoints": eps})
+	ctx, cancel := context.WithTimeout(ctx, ReportTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL(m, port, "/v1/endpoints"), bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("report endpoints: %s: %s", resp.Status, bytes.TrimSpace(msg))
+	}
+	return nil
+}
+
+// PeerStatus summarises one peer for `pqmeshd status`.
+type PeerStatus struct {
+	Name, Overlay, Endpoint, State, Algorithms string
+	Established                                time.Duration
+	BytesIn, BytesOut                          string
+}
+
+// Status returns per-peer SA state from charon.
+func (a *Agent) Status(m *netmap.NetMap) ([]PeerStatus, error) {
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	evs, err := c.Streamed("list-sas", "list-sa", vici.NewMessage().Set("noblock", "yes"))
+	if err != nil {
+		return nil, err
+	}
+	sas := map[string]*vici.Message{}
+	for _, ev := range evs {
+		for _, k := range ev.Keys() {
+			if s := ev.Sub(k); s != nil && (sas[k] == nil || s.Str("state") == "ESTABLISHED") {
+				sas[k] = s
+			}
+		}
+	}
+	var out []PeerStatus
+	for _, p := range m.SortedPeers() {
+		ps := PeerStatus{Name: p.Name, Overlay: p.OverlayIP.String(), State: "idle (on demand)", BytesIn: "-", BytesOut: "-"}
+		if s := sas[swancfg.ConnName(p.Name)]; s != nil {
+			ps.State = strings.ToLower(s.Str("state"))
+			ps.Endpoint = s.Str("remote-host") + ":" + s.Str("remote-port")
+			if s.Str("ake1") != "" {
+				ps.Algorithms = fmt.Sprintf("%s-%s %s %s+%s", s.Str("encr-alg"), s.Str("encr-keysize"), s.Str("prf-alg"), s.Str("dh-group"), s.Str("ake1"))
+			}
+			var secs int
+			fmt.Sscan(s.Str("established"), &secs)
+			ps.Established = time.Duration(secs) * time.Second
+			if ch := s.Sub("child-sas"); ch != nil {
+				for _, k := range ch.Keys() {
+					ps.BytesIn, ps.BytesOut = ch.Sub(k).Str("bytes-in"), ch.Sub(k).Str("bytes-out")
+				}
+			}
+		}
+		out = append(out, ps)
+	}
+	return out, nil
+}

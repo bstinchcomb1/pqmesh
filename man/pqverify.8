@@ -1,0 +1,98 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (C) 2026 The pqmesh Authors
+.TH PQVERIFY 8 2026-12-14 "pqmesh 0.1.0" "System Administration"
+.SH NAME
+pqverify \- check that a pqmesh node is CNSA 2.0 compliant and FIPS-only
+.SH SYNOPSIS
+.B pqverify
+.RI [ flags ]
+.br
+.B pqverify \-\-pcap
+.I FILE
+.RB [ \-\-ike\-keys
+.IR TABLE ]
+.br
+.B pqverify \-\-no\-host \-\-pcap
+.I FILE
+.SH DESCRIPTION
+.B pqverify
+audits a running pqmesh node and prints one line per check (PASS, WARN or
+FAIL) and a verdict, COMPLIANT or NOT COMPLIANT.
+.PP
+On the host it checks that the OpenSSL in use is the FIPS provider build and
+that only FIPS algorithms load; that charon runs with the expected plugins
+and no classical fallback; that every pqmesh connection and every
+established IKE and CHILD SA uses the CNSA 2.0 suite (AES\-256\-GCM,
+SHA\-384, ECDH P\-384 with ML\-KEM\-1024, ML\-DSA\-87 certificates); that
+the node key, its certificate and the CA are ML\-DSA\-87; and that
+certificates are not expired or about to expire (warning 14 days ahead).
+.PP
+With
+.BR \-\-pcap ,
+it also checks a packet capture: that the IKE proposals on the wire offer
+nothing outside the suite, that the ML\-KEM\-1024 key exchange took place,
+and that no traffic between overlay addresses left the tunnels in clear.
+.SH OPTIONS
+.TP
+.BI \-\-json " FILE"
+Also write the report as JSON (with a top\-level
+.B compliant
+field).
+.TP
+.BI \-\-pcap " FILE"
+Analyse a classic pcap capture of the underlay.
+.TP
+.BI \-\-ike\-keys " FILE"
+strongSwan save\-keys ikev2_decryption_table, to decrypt and check the
+IKE_AUTH exchange (lab only).
+.TP
+.B \-\-no\-host
+Skip the host and charon checks (capture only, e.g. from a SPAN port).
+.TP
+.BI \-\-overlay " CIDR"
+Overlay range (default 100.96.0.0/12).
+.TP
+.BI \-\-vici " URI"
+charon's VICI socket (default unix:///run/pqmesh/charon.vici).
+.TP
+.BI \-\-pidfile " FILE"
+charon's pid file for the process check (default /run/pqmesh/charon.pid).
+.TP
+.B \-\-all\-conns
+Check every charon connection, not only pqmesh\-*.
+.TP
+.B \-\-allow\-lab\-keylog
+Treat a loaded save\-keys plugin as WARN instead of FAIL (lab captures).
+.TP
+.B \-\-fail\-on\-warn
+Exit non\-zero on WARN too (CI).
+.TP
+.B \-\-version
+Print the version and exit.
+.SH ENVIRONMENT
+.TP
+.B PQMESH_OPENSSL
+OpenSSL FIPS install prefix (default
+.IR /opt/pqmesh/openssl ).
+.SH EXIT STATUS
+0 compliant, 1 not compliant, 2 usage error.
+.SH EXAMPLES
+.nf
+.RS
+pqverify
+pqverify \-\-json /run/pqmesh/pqverify.json
+tcpdump \-i eth0 \-w wire.pcap udp port 500 or udp port 4500 or esp
+pqverify \-\-no-host \-\-pcap wire.pcap
+.RE
+.fi
+.PP
+In the Docker image the entrypoint runs the audit every 15 minutes
+.RB ( PQMESH_AUDIT_INTERVAL )
+and writes
+.IR /run/pqmesh/pqverify.json .
+.SH SEE ALSO
+.BR pqmesh (7),
+.BR pqmeshd (8),
+.BR pqmesh-control (8)
+.PP
+docs/COMPLIANCE.md in the pqmesh source.

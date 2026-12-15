@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The pqmesh Authors
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bstinchcomb1/pqmesh/internal/netmap"
+	"github.com/bstinchcomb1/pqmesh/internal/vici"
+	"github.com/bstinchcomb1/pqmesh/internal/vici/vicitest"
+)
+
+func nm(peers ...string) *netmap.NetMap {
+	m := &netmap.NetMap{Version: 1, CAPEM: "CA", OverlayCIDR: netip.MustParsePrefix("100.96.0.0/12"),
+		Self: netmap.Node{Name: "self", OverlayIP: netip.MustParseAddr("100.96.0.2"), Subject: "O=t, CN=self", CertPEM: "C"}}
+	for i, p := range peers {
+		m.Peers = append(m.Peers, netmap.Node{Name: p, OverlayIP: netip.AddrFrom4([4]byte{100, 96, 0, byte(10 + i)}), Subject: "O=t, CN=" + p})
+	}
+	return m
+}
+
+func newAgent(t *testing.T) (*Agent, *vicitest.Server) {
+	s := vicitest.New(t)
+	key := filepath.Join(t.TempDir(), "node.key")
+	if err := os.WriteFile(key, []byte("KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &Agent{VICI: s.URI, KeyPath: key}, s
+}
+
+func TestApplyAddsAndRemovesPeers(t *testing.T) {
+	a, s := newAgent(t)
+	if err := a.Apply(nm("a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ConnNames(); !reflect.DeepEqual(got, []string{"pqmesh-a", "pqmesh-b"}) {
+		t.Fatalf("conns %v", got)
+	}
+	// An operator's own connection must survive; a removed peer's SA is torn down.
+	s.Conns["site-to-site"] = vici.NewMessage()
+	s.SAs["pqmesh-b"] = vici.NewMessage().Set("state", "ESTABLISHED")
+	if err := a.Apply(nm("a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ConnNames(); !reflect.DeepEqual(got, []string{"pqmesh-a", "site-to-site"}) {
+		t.Fatalf("conns after removal %v", got)
+	}
+	if _, ok := s.SAs["pqmesh-b"]; ok {
+		t.Fatal("SA of removed peer was not terminated")
+	}
+}
+
+func TestMissingAndLibipsec(t *testing.T) {
+	a, s := newAgent(t)
+	m := nm("a", "b")
+	if err := a.Apply(m); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.Conns, "pqmesh-b") // e.g. `swanctl --load-conns` wiped it
+	miss, err := a.Missing(m)
+	if err != nil || !reflect.DeepEqual(miss, []string{"pqmesh-b"}) {
+		t.Fatalf("missing %v %v", miss, err)
+	}
+	if lib, err := a.UsesLibipsec(); err != nil || !lib {
+		t.Fatalf("libipsec %v %v", lib, err)
+	}
+}
+
+func TestStatus(t *testing.T) {
+	a, s := newAgent(t)
+	m := nm("a", "b")
+	s.SAs["pqmesh-a"] = vici.NewMessage().Set("state", "ESTABLISHED").Set("remote-host", "198.51.100.1").
+		Set("remote-port", "4500").Set("encr-alg", "AES_GCM_16").Set("encr-keysize", "256").
+		Set("prf-alg", "PRF_HMAC_SHA2_384").Set("dh-group", "ECP_384").Set("ake1", "ML_KEM_1024").Set("established", "42")
+	st, err := a.Status(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st[0].State != "established" || st[0].Algorithms == "" || st[0].Established.Seconds() != 42 {
+		t.Fatalf("status a: %+v", st[0])
+	}
+	if st[1].State != "idle (on demand)" {
+		t.Fatalf("status b: %+v", st[1])
+	}
+}
+
+func TestLocalEndpointsExcludesOverlay(t *testing.T) {
+	for _, e := range LocalEndpoints(netip.MustParsePrefix("0.0.0.0/0")) {
+		if netip.MustParseAddr(e).Is4() {
+			t.Fatalf("IPv4 %s not excluded by overlay 0.0.0.0/0", e)
+		}
+	}
+}
+
+// Fetch: 304 means "no change"; a compact netmap is completed from the PEMs
+// the agent already pins; a compact netmap naming a different CA is refused.
+func TestFetchLongPollCompact(t *testing.T) {
+	m := nm("peer")
+	m.ControlOverlayIP = netip.MustParseAddr("127.0.0.1")
+	var serve func(w http.ResponseWriter, r *http.Request)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serve(w, r) }))
+	defer ts.Close()
+	port := ts.Listener.Addr().(*net.TCPAddr).Port
+
+	serve = func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("known") != "1" || q.Get("wait") != "2" || q.Get("ca") != netmap.PEMHash("CA") || q.Get("cert") != netmap.PEMHash("C") {
+			t.Errorf("unexpected query %s", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusNotModified)
+	}
+	if got, err := Fetch(context.Background(), m, port, 2*time.Second); got != nil || err != nil {
+		t.Fatalf("304: got %v, %v", got, err)
+	}
+
+	next := *nm("peer", "new")
+	next.Version, next.CAPEM, next.Self.CertPEM, next.CASHA384 = 2, "", "", netmap.PEMHash("CA")
+	serve = func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(next) }
+	got, err := Fetch(context.Background(), m, port, time.Second)
+	if err != nil || got.Version != 2 || got.CAPEM != "CA" || got.Self.CertPEM != "C" || len(got.Peers) != 2 {
+		t.Fatalf("compact netmap: %+v, %v", got, err)
+	}
+
+	next.CASHA384 = netmap.PEMHash("OTHER CA")
+	if _, err := Fetch(context.Background(), m, port, time.Second); err == nil || !strings.Contains(err.Error(), "different CA") {
+		t.Fatalf("CA change accepted: %v", err)
+	}
+}
+
+// EnsureUp dials kept-up peers that have no IKE_SA, and only those.
+func TestEnsureUpDialsKeptUpPeers(t *testing.T) {
+	a, s := newAgent(t)
+	m := nm("control", "srv", "laptop")
+	m.ControlOverlayIP = m.Peers[0].OverlayIP
+	for i := range m.Peers {
+		m.Peers[i].Endpoints = []string{"192.0.2.1"}
+	}
+	m.Peers[1].Tags = []string{"tag:server"}
+	a.Opts.KeepUp = []string{"tag:server"}
+	got, err := a.EnsureUp(m)
+	if err != nil || !reflect.DeepEqual(got, []string{"pqmesh-control", "pqmesh-srv"}) {
+		t.Fatalf("first pass dialled %v, %v", got, err)
+	}
+	if got, err := a.EnsureUp(m); err != nil || len(got) != 0 {
+		t.Fatalf("second pass must not redial tunnels in progress: %v %v", got, err)
+	}
+	// The peer refused: the SA is gone. Redial, but back off.
+	delete(s.SAs, "pqmesh-srv")
+	if got, _ := a.EnsureUp(m); len(got) != 0 {
+		t.Fatalf("redialled inside the backoff window: %v", got)
+	}
+	a.dials["pqmesh-srv"].next = time.Now().Add(-time.Second)
+	if got, _ := a.EnsureUp(m); !reflect.DeepEqual(got, []string{"pqmesh-srv"}) || a.dials["pqmesh-srv"].delay != 2*dialBackoffMin {
+		t.Fatalf("after the window: %v, delay %s", got, a.dials["pqmesh-srv"].delay)
+	}
+	// Established: the backoff resets.
+	s.SAs["pqmesh-srv"] = vici.NewMessage().Set("state", "ESTABLISHED")
+	_, _ = a.EnsureUp(m)
+	if a.dials["pqmesh-srv"] != nil {
+		t.Fatal("backoff not reset once established")
+	}
+}

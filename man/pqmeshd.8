@@ -1,0 +1,186 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (C) 2026 The pqmesh Authors
+.TH PQMESHD 8 2026-12-14 "pqmesh 0.1.0" "System Administration"
+.SH NAME
+pqmeshd \- pqmesh node agent
+.SH SYNOPSIS
+.B pqmeshd keygen
+.B \-\-dir
+.I DIR
+.B \-\-name
+.I NODE
+.br
+.B pqmeshd up
+.RB [ \-\-dir
+.IR DIR ]
+.RI [ flags ]
+.br
+.B pqmeshd
+.BR render | apply | status
+.RB [ \-\-dir
+.IR DIR ]
+.br
+.B pqmeshd version
+.br
+.B pqmeshd help
+.RI [ command ]
+.SH DESCRIPTION
+.B pqmeshd
+runs on every pqmesh device next to strongSwan's
+.BR charon .
+It keeps charon configured, over its VICI socket, with one IKEv2 connection
+per peer that the access rules allow, using only the CNSA 2.0 suite:
+IKE AES\-256\-GCM, PRF SHA\-384, key exchange ECDH P\-384 plus ML\-KEM\-1024,
+authentication ML\-DSA\-87 certificates; ESP AES\-256\-GCM with an
+ML\-KEM\-1024 re\-key.
+All cryptography runs in charon and in the OpenSSL FIPS provider.
+.PP
+.B pqmeshd up
+long\-polls the control server through the tunnel to the control node, so
+changes (a device added, removed, or an access rule changed) arrive within
+seconds and an idle device costs about 7 MB a month.
+It also repairs what drifts: connections unloaded by hand, a restarted
+charon, the anti\-spoofing rule and the fail\-closed overlay route.
+.SH COMMANDS
+.TP
+.B keygen \-\-dir \fIDIR\fB \-\-name \fINODE
+Create an ML\-DSA\-87 key in the FIPS provider
+.RI ( DIR/node.key ,
+mode 0600) and a certificate request
+.RI ( DIR/node.csr )
+for
+.BR "pqmesh-control sign" .
+The key never leaves the device.
+.TP
+.B up
+Apply the netmap, then follow the control server until stopped (SIGTERM or
+SIGINT).
+.TP
+.B apply
+Push
+.I DIR/netmap.json
+into charon once and exit.
+.TP
+.B render
+Print the swanctl.conf equivalent of the netmap (for review; pqmeshd itself
+loads configuration over VICI).
+.TP
+.B status
+Show peers and the state of each tunnel.
+.SH FLAGS FOR UP
+.TP
+.BI \-\-interval " DURATION"
+Long\-poll period (default 10m).
+The control server answers as soon as the netmap changes; otherwise it
+answers after this long with a "no change" of about 300 bytes.
+.TP
+.BI \-\-keep\-up " SEL"
+Dial out to these peers and keep the tunnels up (device name,
+.BI tag: t
+or
+.BR * ;
+repeatable).
+The tunnel to the control node is always kept up.
+Use it on devices behind carrier\-grade NAT, which nobody can dial in to.
+The keeping side re\-authenticates first so it stays the initiator and can
+move the tunnel (MOBIKE) when its address changes.
+.TP
+.BI \-\-dpd\-delay " DURATION"
+Probe a silent peer after this long (default 30s).
+Longer means less data on metered links and slower detection of a dead path.
+.TP
+.B \-\-auto\-endpoints
+Report this host's addresses to the control server (checked every 5 s, sent
+only when they change).
+.TP
+.BI \-\-endpoint " IP\fR[:\fIport\fR]"
+Report this endpoint (repeatable; overrides
+.BR \-\-auto\-endpoints ).
+.TP
+.BR \-\-antispoof " auto" | off
+Install and repair the rule that drops overlay\-addressed packets arriving
+outside the tunnels when ESP runs in userspace (default auto).
+.TP
+.BI \-\-heal\-interval " DURATION"
+How often to repair connections, the anti\-spoof rule and the overlay route
+(default 2s).
+.TP
+.BR \-\-start\-action " trap" | start
+How tunnels to peers that are not kept up start (default trap: on the first
+packet).
+.SH COMMON FLAGS
+.TP
+.BI \-\-dir " DIR"
+Node state directory with node.key and netmap.json (default
+.IR /etc/pqmesh ).
+.TP
+.BI \-\-netmap " FILE"
+Netmap JSON (default
+.IR DIR/netmap.json ).
+.TP
+.BI \-\-vici " URI"
+charon's VICI socket (default
+.IR unix:///run/pqmesh/charon.vici ).
+.TP
+.BI \-\-control\-port " N"
+Control API port on the control node's overlay address (default 8080).
+.TP
+.B \-\-no\-addr
+Do not assign the overlay address locally.
+.TP
+.B \-\-log\-json
+Log as JSON lines.
+.SH ENVIRONMENT
+.TP
+.B PQMESH_OPENSSL
+OpenSSL FIPS install prefix (default
+.IR /opt/pqmesh/openssl ).
+.PP
+The Docker image's entrypoint maps
+.BR PQMESH_KEEP_UP ,
+.BR PQMESH_DPD_DELAY ,
+.B PQMESH_MTU
+(1280 for cellular backhaul) and
+.B PQMESH_INTERVAL
+to these flags; see docs/OPERATIONS.md.
+.SH FILES
+.TP
+.I /etc/pqmesh/node.key
+The device's ML\-DSA\-87 private key.
+.TP
+.I /etc/pqmesh/netmap.json
+The netmap: this device, its peers, the CA and the tunnel settings.
+Updated in place by
+.BR "pqmeshd up" .
+.TP
+.I /run/pqmesh/charon.vici
+charon's control socket.
+.SH EXIT STATUS
+0 on success or a clean stop, 1 on an error, 2 on a usage error.
+.SH EXAMPLES
+Enrol a device:
+.PP
+.nf
+.RS
+pqmeshd keygen \-\-dir /etc/pqmesh \-\-name laptop-alice
+# copy /etc/pqmesh/node.csr to the control host, then there:
+pqmesh-control sign \-\-csr node.csr \-\-name laptop-alice \-\-owner alice
+# install the issued bundle on the device:
+cp laptop-alice.netmap.json /etc/pqmesh/netmap.json
+systemctl start pqmesh-charon pqmeshd
+.RE
+.fi
+.PP
+An appliance on 5G that must stay reachable:
+.PP
+.nf
+.RS
+pqmeshd up \-\-keep-up tag:server \-\-dpd-delay 60s
+.RE
+.fi
+.SH SEE ALSO
+.BR pqmesh (7),
+.BR pqmesh-control (8),
+.BR pqverify (8),
+.BR charon (8),
+.BR swanctl (8)

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=pqmesh node agent
+Documentation=https://github.com/bstinchcomb1/pqmesh
+Requires=pqmesh-charon.service
+After=pqmesh-charon.service
+
+[Service]
+Type=simple
+Environment=PQMESH_OPENSSL=/opt/pqmesh/openssl
+EnvironmentFile=-/etc/pqmesh/pqmeshd.env
+ExecStart=/opt/pqmesh/bin/pqmeshd up --dir /etc/pqmesh --log-json $PQMESHD_ARGS
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/pqmesh -/run/xtables.lock
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target

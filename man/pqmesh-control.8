@@ -1,0 +1,317 @@
+.\" SPDX-License-Identifier: GPL-2.0-or-later
+.\" Copyright (C) 2026 The pqmesh Authors
+.TH PQMESH-CONTROL 8 2026-12-14 "pqmesh 0.1.0" "System Administration"
+.SH NAME
+pqmesh-control \- coordination server and administration tool for a pqmesh network
+.SH SYNOPSIS
+.B pqmesh-control
+.I command
+.RI [ flags ]
+.br
+.B pqmesh-control help
+.I command
+.br
+.B pqmesh-control
+.I command
+.B \-h
+.SH DESCRIPTION
+.B pqmesh-control
+keeps the state of a pqmesh network: the ML\-DSA\-87 root CA, the enrolled
+devices, users, groups and access rules.
+.B pqmesh-control serve
+hands each device its netmap (peers, certificates and the CNSA 2.0 tunnel
+settings) over the control API, which listens only on the control node's
+overlay address, inside the IPsec tunnels.
+Every other command changes or shows the state directly and can be scripted.
+.PP
+Every certificate operation runs in the OpenSSL FIPS provider
+(\fIPQMESH_OPENSSL\fR).
+Changes are atomic, take effect on the devices within seconds (the agents
+long-poll), and are written to the audit log.
+.PP
+Access is deny\-by\-default: a device reaches only the control node until an
+access rule allows a pair.
+.SH COMMON FLAGS
+.TP
+.BI \-\-state " DIR"
+State directory (default
+.IR /var/lib/pqmesh-control ).
+Every command takes it.
+.TP
+.B \-\-json
+JSON output, for commands that list or show.
+.SH SETUP AND ENROLMENT
+.TP
+.B init \fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR] [\fB\-\-name\fR control] [\fB\-\-cidr\fR 100.96.0.0/12] [\fB\-\-org\fR \fINAME\fR] [\fB\-\-ike\-port\fR \fIN\fR]
+Create the state directory, the ML\-DSA\-87 root CA and the control node.
+The control node's key and netmap are written to
+.IR DIR/self/ ;
+install them as
+.I /etc/pqmesh/node.key
+and
+.I /etc/pqmesh/netmap.json
+on the control host.
+.TP
+.B sign \fB\-\-csr\fR \fIFILE\fR \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR]]... [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-owner\fR \fIUSER\fR] [\fB\-\-ike\-port\fR \fIN\fR]
+Enrol a device from the CSR made by
+.BR "pqmeshd keygen" .
+The CSR must carry an ML\-DSA\-87 key; classical keys are refused.
+Writes
+.IR DIR/issued/DEVICE.netmap.json ,
+the bundle to install on the device.
+Leave out
+.B \-\-endpoint
+for devices nobody can dial (behind carrier\-grade NAT): they dial out.
+.TP
+.B renew \fB\-\-name\fR \fIDEVICE\fR | \fB\-\-due\fR \fIDURATION\fR
+Re\-issue certificates for the same key.
+.B serve
+does this on its own 30 days before expiry.
+.TP
+.B remove \fB\-\-name\fR \fIDEVICE\fR
+Remove a device; its peers terminate and unload its tunnels within seconds.
+.TP
+.B devices \fR[\fB\-\-json\fR]
+List enrolled devices (alias:
+.BR nodes ).
+.TP
+.B netmap \fB\-\-node\fR \fIDEVICE\fR
+Print the netmap that
+.I DEVICE
+receives.
+.SH USERS, GROUPS AND ACCESS
+A user owns devices.
+User groups are named
+.BI group: name
+and device groups
+.BI tag: name\fR.
+The group
+.B group:admins
+is built in; its members may use the admin web UI and API.
+.TP
+.B user \fB\-\-name\fR \fIUSER\fR [\fB\-\-email\fR \fIE\fR] [\fB\-\-group\fR group:\fIg\fR]...
+Create or update a user;
+.B \-\-group
+sets the user's groups, replacing them.
+.TP
+.B user \fB\-\-name\fR \fIUSER\fR [\fB\-\-add\-group\fR \fIg\fR]... [\fB\-\-remove\-group\fR \fIg\fR]...
+Change a user's groups one at a time.
+.TP
+.B user \fB\-\-list\fR | \fB\-\-name\fR \fIUSER\fR \fB\-\-show\fR | \fB\-\-name\fR \fIUSER\fR \fB\-\-remove\fR
+List, show, or remove a user (their devices stay, unowned).
+.TP
+.B group \fB\-\-name\fR \fIGROUP\fR [\fB\-\-description\fR \fITEXT\fR] [\fB\-\-add\-user\fR \fIU\fR]... [\fB\-\-remove\-user\fR \fIU\fR]...
+Create a group, describe it, or change its members.
+.TP
+.B group \fB\-\-list\fR | \fB\-\-name\fR \fIGROUP\fR \fB\-\-show\fR | \fB\-\-name\fR \fIGROUP\fR \fB\-\-remove\fR
+List groups, show members, or remove a group (refused while a rule uses it,
+and for group:admins).
+.TP
+.B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR]
+Set a device's owner and device groups; with no changes, show the device.
+.TP
+.B acl \fB\-\-src\fR \fISEL\fR... \fB\-\-dst\fR \fISEL\fR... [\fB\-\-rule\-name\fR \fITEXT\fR]
+Add an access rule.
+Rules apply in both directions.
+Selectors:
+.B *
+(everything), a device name,
+.BI tag: t
+(device group),
+.BI user: u
+(devices user
+.I u
+owns),
+.BI group: g
+(devices owned by members of user group
+.IR g ).
+.TP
+.B acl \fB\-\-list\fR | \fB\-\-remove\-rule\fR \fIN\fR | \fB\-\-clear\fR
+List rules (numbered from 1), remove one, or remove all (every device isolated).
+.TP
+.B access \fR[\fB\-\-node\fR \fIDEVICE\fR] [\fB\-\-json\fR]
+Show what each device can reach under the current rules.
+.TP
+.B import \fB\-\-file\fR \fIFILE\fR|\- [\fB\-\-replace\-rules\fR] [\fB\-\-prune\-users\fR] [\fB\-\-prune\-groups\fR] [\fB\-\-dry\-run\fR]
+Apply a JSON directory (groups, users, device owners and tags, rules) in one
+atomic change.
+The format is what
+.B export
+prints.
+Nothing changes if any entry is invalid.
+.B \-\-dry\-run
+validates against a copy.
+.TP
+.B export \fR[\fB\-\-file\fR \fIFILE\fR]
+Print the directory as JSON.
+.TP
+.B audit \fR[\fB\-\-tail\fR \fIN\fR]
+Show the audit log: every change from the CLI, the web UI and the API, and
+every SSO sign\-in.
+.SH SINGLE SIGN-ON
+.B pqmesh-control sso
+.I subcommand
+configures sign\-in to the admin web UI through an organisation's identity
+provider, over OpenID Connect or SAML 2.0 (for example a Shibboleth IdP).
+With SSO on, the web UI inside the mesh asks every visitor to sign in; only
+members of group:admins, directly or through a mapped IdP group, get in.
+The loopback listener stays open to local users.
+.TP
+.B sso show \fR[\fB\-\-json\fR]
+Print the configuration; the client secret is never shown.
+.TP
+.B sso oidc \fB\-\-issuer\fR \fIURL\fR \fB\-\-client\-id\fR \fIID\fR [\fB\-\-client\-secret\-file\fR \fIF\fR] [\fB\-\-public\-url\fR \fIURL\fR] [\fB\-\-scope\fR \fIS\fR]... [\fB\-\-username\-claim\fR \fIC\fR] [\fB\-\-groups\-claim\fR \fIC\fR] [\fB\-\-jwks\-file\fR \fIF\fR]
+Authorization code flow with PKCE (S256) and client_secret_basic.
+ID tokens signed with RS, PS or ES 256/384/512 are accepted (RSA keys of at
+least 2048 bits); none, HMAC and anything else are refused.
+.B \-\-jwks\-file
+pins the IdP's keys instead of fetching them.
+.TP
+.B sso saml \fB\-\-idp\-metadata\fR \fIFILE\fR [\fB\-\-idp\-entity\-id\fR \fIID\fR] [\fB\-\-entity\-id\fR \fIID\fR] [\fB\-\-public\-url\fR \fIURL\fR] [\fB\-\-username\-attr\fR \fIA\fR]... [\fB\-\-group\-attr\fR \fIA\fR]... [\fB\-\-email\-attr\fR \fIA\fR]...
+Web Browser SSO profile: HTTP\-Redirect request, HTTP\-POST response.
+The Response, the assertion or both must be signed (RSA, RSA\-PSS or ECDSA
+with SHA\-2, exclusive c14n); SHA\-1 and encrypted assertions are refused.
+User names come from eduPersonPrincipalName, mail or uid (urn:oid or friendly
+names), groups from isMemberOf or memberOf.
+.TP
+.B sso map \fB\-\-idp\-group\fR \fIVALUE\fR \fB\-\-group\fR group:\fINAME\fR | \fBsso unmap \-\-idp\-group\fR \fIVALUE\fR
+Map an IdP group value to a pqmesh group, or remove the mapping.
+.TP
+.B sso set \fR[\fB\-\-group\-prefix\fR \fIP\fR] [\fB\-\-sync\-groups\fR=true|false] [\fB\-\-session\-hours\fR \fIN\fR] [\fB\-\-public\-url\fR \fIURL\fR]
+.B \-\-group\-prefix
+maps every IdP group starting with
+.I P
+to group:<rest>.
+.B \-\-sync\-groups
+makes the IdP authoritative for the groups it granted: at each sign\-in, a
+user loses the IdP\-granted groups the IdP no longer asserts; groups set by
+hand stay.
+.TP
+.B sso sp\-metadata
+Print this service provider's SAML metadata, to register at the IdP.
+.TP
+.B sso off
+Turn SSO off; inside the mesh the web UI is again open to devices owned by
+members of group:admins.
+.SH SERVING
+.TP
+.B serve \fR[\fB\-\-port\fR 8080] [\fB\-\-renew\-before\fR 720h] [\fB\-\-admin\-listen\fR 127.0.0.1:8081] [\fB\-\-web\-ui\fR=false]
+Serve the control API and the admin web UI on the control node's overlay
+address, and the web UI on
+.B \-\-admin\-listen
+(loopback only) for local users.
+Renews certificates
+.B \-\-renew\-before
+expiry.
+.SH ADMIN API
+The web UI's JSON API is under
+.I /admin/api/
+on the same listeners.
+Every request other than GET must carry the header
+.BR "X-Pqmesh-Admin: 1" .
+Inside the mesh the caller is a signed\-in SSO session, or without SSO a
+device owned by a member of group:admins; on the loopback listener, anyone
+local.
+.TP
+.B GET /admin/api/state
+Users, groups, devices, rules and the access matrix.
+.TP
+.B PUT\fR|\fBDELETE /admin/api/users/\fINAME\fR
+Body for PUT:
+.BR {"email":"...","groups":["group:g"]} .
+.TP
+.B PUT\fR|\fBDELETE /admin/api/groups/\fINAME\fR
+Body for PUT:
+.BR {"description":"..."} .
+.TP
+.B POST /admin/api/groups/\fINAME\fB/members
+Body:
+.BR {"add":["alice"],"remove":["bob"]} .
+.TP
+.B PUT /admin/api/devices/\fINAME\fR
+Body:
+.BR {"owner":"alice","tags":["tag:t"]} .
+.TP
+.B POST /admin/api/rules\fR, \fBDELETE /admin/api/rules/\fIN\fR
+Body for POST:
+.BR {"name":"...","src":["group:g"],"dst":["tag:t"]} .
+.TP
+.B GET /admin/api/export\fR, \fBPOST /admin/api/import\fR[?replace_rules=1&prune_users=1&prune_groups=1]
+The directory format of
+.B export
+and
+.BR import .
+.TP
+.B GET /admin/api/audit\fR[?tail=\fIN\fR]
+The last
+.I N
+audit entries as JSON.
+.SH ENVIRONMENT
+.TP
+.B PQMESH_OPENSSL
+OpenSSL FIPS install prefix (default
+.IR /opt/pqmesh/openssl ).
+.TP
+.B PQMESH_WEB_UI
+.B off
+disables the admin web UI and its API (same as
+.BR \-\-web\-ui=false );
+the CLI keeps working.
+.SH FILES
+.TP
+.I /var/lib/pqmesh-control/state.json
+Devices, users, groups, owners and rules.
+.TP
+.I /var/lib/pqmesh-control/ca.key\fR, \fIca.pem
+The ML\-DSA\-87 root CA.
+Keep the key secret and backed up.
+.TP
+.I /var/lib/pqmesh-control/sso.json
+SSO configuration (mode 0600; may hold the OIDC client secret).
+.TP
+.I /var/lib/pqmesh-control/audit.log
+Audit log, one JSON object per line.
+.TP
+.I /etc/pqmesh/control.env
+Environment for the systemd unit (e.g. PQMESH_WEB_UI=off).
+.SH EXIT STATUS
+0 on success, 1 on an error (the message names it), 2 on a usage error.
+.SH EXAMPLES
+Enrol an Opengear appliance and let the netops group reach it:
+.PP
+.nf
+.RS
+pqmesh-control sign \-\-csr og-site42/node.csr \-\-name og-site42 \-\-tag tag:opengear
+pqmesh-control group \-\-name group:netops \-\-add-user alice \-\-add-user bob
+pqmesh-control acl \-\-src group:netops \-\-dst tag:opengear \-\-rule-name "netops to consoles"
+pqmesh-control access \-\-node og-site42
+.RE
+.fi
+.PP
+Assign users to groups from a script, all at once:
+.PP
+.nf
+.RS
+pqmesh-control export > dir.json
+jq '.users += [{"name":"carol","groups":["group:netops"]}]' dir.json |
+  pqmesh-control import \-\-file \- \-\-dry-run
+.RE
+.fi
+.PP
+Sign in with a Shibboleth IdP:
+.PP
+.nf
+.RS
+pqmesh-control sso saml \-\-idp-metadata idp-metadata.xml
+pqmesh-control sso sp-metadata > pqmesh-sp.xml   # register at the IdP
+pqmesh-control sso map \-\-idp-group "cn=netops,ou=groups,dc=example,dc=org" \e
+    \-\-group group:admins
+.RE
+.fi
+.SH SEE ALSO
+.BR pqmesh (7),
+.BR pqmeshd (8),
+.BR pqverify (8),
+.BR swanctl (8)
+.PP
+docs/OPERATIONS.md and docs/SSO.md in the pqmesh source.
