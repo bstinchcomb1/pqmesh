@@ -6,12 +6,16 @@
 # Windows' own IKE service (IKEEXT): charon needs UDP 500/4500. Run in an elevated
 # PowerShell from the unpacked bundle:
 #
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name win-desktop
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name win-desktop -Join <token>
 #
-# Then enrol on the control node (docs/WINDOWS.md) and run start.ps1.
+# With -Join (a token from 'pqmesh-control authkey --create') the device enrols
+# itself; without it, enrol on the control node by hand (docs/WINDOWS.md).
+# Then run start.ps1.
 param(
     [Parameter(Mandatory = $true)][string]$Name,
-    [string]$Prefix = 'C:\pqmesh'
+    [string]$Prefix = 'C:\pqmesh',
+    # a join token from 'pqmesh-control authkey --create': enrol right away
+    [string]$Join = ''
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -99,6 +103,19 @@ Copy-Item -Force "$Prefix\etc\node.csr" (Join-Path $here "$Name.csr")
 
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
 Log "underlay address: $ip"
+if ($Join) {
+    Step "enrolling with the join token (device name: $Name)"
+    $env:PQMESH_JOIN_TOKEN = $Join   # not on a command line
+    $env:OPENSSL_CONF = "$Prefix\openssl\ssl\openssl.cnf"
+    $env:PQMESH_OPENSSL = "$Prefix\openssl"
+    $x = Native "$Prefix\bin\pqmeshd.exe" 'join' '--dir' "$Prefix\etc" '--name' $Name
+    Remove-Item Env:\PQMESH_JOIN_TOKEN
+    if ($x -ne 0) { throw 'join failed (see the message above)' }
+    Step 'done'
+    Publish
+    Write-Host "`nEnrolled. Start pqmesh: powershell -ExecutionPolicy Bypass -File $Prefix\start.ps1`nLog: $log"
+    return
+}
 Step 'done'
 Publish
 Write-Host @"

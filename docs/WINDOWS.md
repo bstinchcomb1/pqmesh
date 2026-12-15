@@ -62,6 +62,12 @@ GOOS=windows GOARCH=amd64 go build ./cmd/pqmeshd ./cmd/pqverify
    its log, `charon.log` and `pqmeshd.log` to `.\logs` there, which can be read without
    elevation (`C:\pqmesh` is restricted to Administrators and SYSTEM).
 
+## Joining with a token
+
+`install.ps1 -Name alice-pc -Join '<token>'` installs and enrols in one step (the token
+from `pqmesh-control authkey --create`); then run `C:\pqmesh\start.ps1`. Without
+`-Join`, enrol by hand as described above.
+
 ## How it differs from Linux
 
 * **No trap policies.** strongSwan's Windows backend installs an on-demand (trap)
@@ -77,6 +83,21 @@ GOOS=windows GOARCH=amd64 go build ./cmd/pqmeshd ./cmd/pqverify
   kernel does in kernel mode. See COMPLIANCE.md.
 * **Port rules** need no drop policy: traffic outside the allowed services has no SA
   and ends at the loopback adapter.
+* **Permanent ARP entries.** Nothing answers ARP on a loopback adapter, and Windows
+  routes around a next hop whose ARP entry is "Unreachable": it would send overlay
+  traffic out of the default route, from the wrong source address. The agent keeps
+  permanent ARP entries (MAC 02-00-00-00-00-01) for the control node, which serves as
+  the overlay gateway, and for every peer, and routes the overlay range and subnet
+  routes via that gateway. `pqverify` checks this (overlay-fail-closed).
+* **Subnet routes and split DNS** (docs/ROUTES.md): routed networks go to the pqmesh
+  adapter, except networks the PC is directly on; internal domains get NRPT rules
+  (comment `pqmesh`; remove them with
+  `Get-DnsClientNrptRule | Where-Object Comment -eq pqmesh | Remove-DnsClientNrptRule -Force`).
+* **IP forwarding.** strongSwan's Windows route code calls `EnableRouter`, which turns on
+  IP forwarding for the PC while charon runs (it ends when charon stops). Decapsulated
+  tunnel traffic currently depends on it. Treat a Windows device as you would a router on
+  networks you do not trust; replacing this is on the list before Windows leaves
+  experimental.
 
 ## Not done yet
 

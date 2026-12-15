@@ -325,3 +325,45 @@ func TestControlURLPort(t *testing.T) {
 		t.Fatalf("netmap port: %s", u)
 	}
 }
+
+// The Windows adapter setup: overlay prefix length, permanent ARP entries for
+// the gateway (control) and every peer, the overlay range and the subnet
+// routes via the gateway, NRPT rules for split DNS.
+func TestWindowsOverlayScript(t *testing.T) {
+	m := nm("a", "control", "site")
+	m.Self = m.Peers[0]
+	m.Peers = m.Peers[1:]
+	m.ControlOverlayIP = m.Peers[0].OverlayIP
+	m.OverlayCIDR = netip.MustParsePrefix("100.96.0.0/12")
+	m.Peers[1].Routes = []netip.Prefix{netip.MustParsePrefix("10.42.0.0/24")}
+	m.DNS = []netmap.DNSRoute{{Domain: "corp.example.com", Servers: []netip.Addr{netip.MustParseAddr("10.42.0.53")}}}
+	s, err := overlayScript(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"$plen = 12", "$gw = '" + m.ControlOverlayIP.String() + "'",
+		"$peers = @('" + m.ControlOverlayIP.String() + "','" + m.Peers[0].OverlayIP.String() + "','" + m.Peers[1].OverlayIP.String() + "')",
+		"$nets = @('100.96.0.0/12','10.42.0.0/24')",
+		"@{ns=@('.corp.example.com','corp.example.com'); servers=@('10.42.0.53')}",
+		"-State Permanent", "-NextHop $gw -RouteMetric 1", "-Comment 'pqmesh'",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("script lacks %q", want)
+		}
+	}
+	m.DNS[0].Domain = "x'; Remove-Item C:\\ #"
+	if _, err := overlayScript(m); err == nil {
+		t.Fatal("a domain that is not a DNS name reached the script")
+	}
+}
+
+// On Windows a device leaves a routed network it is directly on to its LAN.
+func TestWithoutLocal(t *testing.T) {
+	m := nm("a", "site")
+	m.Peers[1].Routes = []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("10.42.0.0/24")}
+	c := withoutLocal(m, []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")})
+	if len(c.Peers[1].Routes) != 1 || c.Peers[1].Routes[0].String() != "10.42.0.0/24" || len(m.Peers[1].Routes) != 2 {
+		t.Fatalf("filtered %v, original %v", c.Peers[1].Routes, m.Peers[1].Routes)
+	}
+}

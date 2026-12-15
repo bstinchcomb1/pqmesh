@@ -55,6 +55,22 @@ and
 .I /etc/pqmesh/netmap.json
 on the control host.
 .TP
+.B authkey \fB\-\-create\fR [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-owner\fR \fIUSER\fR] [\fB\-\-reusable\fR] [\fB\-\-expires\fR 24h] [\fB\-\-description\fR \fITEXT\fR] [\fB\-\-endpoint\fR \fIHOST:PORT\fR]
+Make a join key and print its token, once.
+A device enrols itself with
+.BR "pqmeshd join " \fITOKEN\fR " \-\-name " \fINAME\fR,
+getting the key's device groups and owner.
+Single\-use unless
+.BR \-\-reusable .
+The token holds the join listener's address (the control node's first
+endpoint, TCP 7444, or
+.BR \-\-endpoint ),
+the CA's SHA\-384 fingerprint and a one\-time ML\-DSA\-87 private key that signs
+the device's request; the state keeps only the public half.
+.TP
+.B authkey \fR[\fB\-\-list\fR] [\fB\-\-json\fR] | \fB\-\-revoke\fR \fIID\fR
+List join keys (state, uses, expiry) or revoke one.
+.TP
 .B sign \fB\-\-csr\fR \fIFILE\fR \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR]]... [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-owner\fR \fIUSER\fR] [\fB\-\-ike\-port\fR \fIN\fR]
 Enrol a device from the CSR made by
 .BR "pqmeshd keygen" .
@@ -133,8 +149,17 @@ Create a group, describe it, or change its members.
 List groups, show members, or remove a group (refused while a rule uses it,
 and for group:admins).
 .TP
-.B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR]
-Set a device's owner and device groups; with no changes, show the device.
+.B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR] [\fB\-\-route\fR \fINET\fR|\-]... [\fB\-\-add\-route\fR \fINET\fR] [\fB\-\-remove\-route\fR \fINET\fR]
+Set a device's owner, device groups and routed networks; with no changes, show
+the device (including the networks it reaches).
+.B \-\-route
+makes the device a subnet router for the network behind it; access is granted
+by rules whose
+.B \-\-dst
+names the network.
+On Linux and in the Docker image the router turns on IP forwarding and
+forwards and masquerades the traffic (iptables rules with the comment
+.IR pqmesh\-route ).
 .TP
 .B acl \fB\-\-src\fR \fISEL\fR... \fB\-\-dst\fR \fISEL\fR... [\fB\-\-port\fR \fISVC\fR]... [\fB\-\-rule\-name\fR \fITEXT\fR]
 Add an access rule.
@@ -157,6 +182,21 @@ owns),
 .BI group: g
 (devices owned by members of user group
 .IR g ).
+In
+.B \-\-dst
+only, a network such as
+.B 10.20.0.0/24
+grants the part of any subnet router's routes it overlaps (one way, replies
+flow back; no
+.BR \-\-port ).
+A device selector never grants a route, not even
+.BR * .
+.TP
+.B dns \fB\-\-domain\fR \fIDOMAIN\fR \fB\-\-server\fR \fIIP\fR... | \fB\-\-domain\fR \fIDOMAIN\fR \fB\-\-remove\fR | \fB\-\-list\fR [\fB\-\-json\fR]
+Split DNS: devices send queries for names in
+.I DOMAIN
+to its servers through the tunnel (Windows: NRPT rules).
+A device gets a domain only if a rule lets it reach the servers.
 .TP
 .B acl \fB\-\-list\fR | \fB\-\-remove\-rule\fR \fIN\fR | \fB\-\-clear\fR
 List rules (numbered from 1), remove one, or remove all (every device isolated).
@@ -227,7 +267,7 @@ Turn SSO off; inside the mesh the web UI is again open to devices owned by
 members of group:admins.
 .SH SERVING
 .TP
-.B serve \fR[\fB\-\-port\fR \fIN\fR] [\fB\-\-renew\-before\fR 720h] [\fB\-\-admin\-listen\fR 127.0.0.1:8081] [\fB\-\-web\-ui\fR=false]
+.B serve \fR[\fB\-\-port\fR \fIN\fR] [\fB\-\-join\-listen\fR :7444] [\fB\-\-renew\-before\fR 720h] [\fB\-\-admin\-listen\fR 127.0.0.1:8081] [\fB\-\-web\-ui\fR=false]
 Serve the control API and the admin web UI on the control node's overlay
 address, and the web UI on
 .B \-\-admin\-listen
@@ -242,6 +282,12 @@ or give enrolled ones a fresh bundle
 .RB ( netmap )
 or
 .BR "pqmeshd \-\-control\-port" .
+.B \-\-join\-listen
+(default :7444, environment
+.BR PQMESH_JOIN_LISTEN ;
+.B off
+disables it) answers enrolments with join tokens on the underlay: one request
+type, signed with a join key, size\- and rate\-limited.
 Renews certificates
 .B \-\-renew\-before
 expiry.

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bstinchcomb1/pqmesh/internal/agent"
+	"github.com/bstinchcomb1/pqmesh/internal/join"
 	"github.com/bstinchcomb1/pqmesh/internal/netmap"
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 	"github.com/bstinchcomb1/pqmesh/internal/swancfg"
@@ -30,6 +31,7 @@ import (
 const usage = `pqmeshd: pqmesh node agent
 
 Usage:
+  pqmeshd join TOKEN --name NODE [--dir DIR]   enrol with a join token (pqmesh-control authkey)
   pqmeshd keygen --dir DIR --name NODE   create an ML-DSA-87 key (FIPS provider) and a CSR
   pqmeshd render --dir DIR               print the equivalent swanctl.conf
   pqmeshd apply  --dir DIR               push DIR/netmap.json into charon once
@@ -127,10 +129,18 @@ func main() {
 	// Test knobs (lab/soak.sh compresses days of key rotation into hours).
 	reauth := fs.Duration("reauth-time", 4*time.Hour, "IKE re-authentication interval (testing; keep the default in production)")
 	rekey := fs.Duration("rekey-time", time.Hour, "CHILD_SA rekey interval (testing; keep the default in production)")
+	tokenFile := fs.String("token-file", "", "join: read the token from this file")
+	force := fs.Bool("force", false, "join: enrol again although DIR/netmap.json exists")
 	var eps, keepUp multi
 	fs.Var(&eps, "endpoint", "endpoint to report, IP[:port] (repeatable)")
 	fs.Var(&keepUp, "keep-up", "peers to keep tunnels up to: name, tag:<t> or * (repeatable)")
-	_ = fs.Parse(os.Args[2:])
+	// "join TOKEN --name N": the flag package stops at the first non-flag
+	// argument, so move a leading token behind the flags.
+	rest := os.Args[2:]
+	if cmd == "join" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		rest = append(append([]string{}, rest[1:]...), rest[0])
+	}
+	_ = fs.Parse(rest)
 	if *nmPath == "" {
 		*nmPath = filepath.Join(*dir, "netmap.json")
 	}
@@ -161,6 +171,33 @@ func main() {
 		die(t.GenMLDSA87(key))
 		die(t.CSR(key, "/CN="+*name, csr))
 		fmt.Fprintf(os.Stderr, "wrote %s (ML-DSA-87, mode 0600) and %s; send the CSR to your control admin\n", key, csr)
+	case "join":
+		// the token: first argument, --token-file, or PQMESH_JOIN_TOKEN
+		tokStr := os.Getenv("PQMESH_JOIN_TOKEN")
+		if *tokenFile != "" {
+			b, err := os.ReadFile(*tokenFile)
+			die(err)
+			tokStr = string(b)
+		}
+		if fs.NArg() > 0 {
+			tokStr = fs.Arg(0)
+		}
+		if tokStr == "" {
+			die(fmt.Errorf("give the join token: pqmeshd join TOKEN --name NODE (or --token-file F, or PQMESH_JOIN_TOKEN)"))
+		}
+		if *name == "" {
+			die(fmt.Errorf("--name is required (the device name: a-z, 0-9 and '-')"))
+		}
+		if _, err := os.Stat(*nmPath); err == nil && !*force {
+			die(fmt.Errorf("%s exists: this device is already enrolled (--force to enrol again)", *nmPath))
+		}
+		tok, err := join.Parse(tokStr)
+		die(err)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		m, err := join.Join(ctx, ossl.Default(), tok, *name, *dir)
+		die(err)
+		fmt.Fprintf(os.Stderr, "enrolled as %s (%s); CA matches the token. Start the agent: pqmeshd up --dir %s\n", m.Self.Name, m.Self.OverlayIP, *dir)
 	case "install-adapter":
 		die(agent.InstallAdapter())
 		fmt.Printf("network adapter %q ready (Microsoft KM-TEST Loopback Adapter)\n", agent.AdapterName)
@@ -344,6 +381,11 @@ func healLoop(ctx context.Context, a *agent.Agent, m *netmap.NetMap, cur <-chan 
 		}
 		if err := agent.EnsureOverlay(m); err != nil {
 			log.Error("overlay address/routes", "err", err)
+		}
+		if changed, err := agent.EnsureRouter(m); err != nil {
+			log.Error("subnet router", "err", err)
+		} else if changed {
+			log.Info("subnet router: forwarding and masquerading updated", "routes", fmt.Sprint(m.Self.Routes))
 		}
 		if antispoof == "auto" {
 			if lib, err := a.UsesLibipsec(); err == nil && lib {

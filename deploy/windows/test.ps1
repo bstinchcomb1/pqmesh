@@ -25,6 +25,26 @@ Section "overlay $me -> control $ctl"
 Get-NetAdapter -Name pqmesh -ErrorAction SilentlyContinue | Format-List Name, InterfaceDescription, Status, ifIndex | Out-String -Stream | Out-Log
 Get-NetIPAddress -InterfaceAlias pqmesh -ErrorAction SilentlyContinue | Format-Table IPAddress, PrefixLength, SkipAsSource -AutoSize | Out-String -Stream | Out-Log
 Get-NetRoute -DestinationPrefix $nm.overlay_cidr -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String -Stream | Out-Log
+Section 'routing: how Windows reaches the control node'
+Get-NetIPAddress -InterfaceAlias pqmesh -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-List IPAddress, AddressState, SkipAsSource, PrefixOrigin | Out-String -Stream | Out-Log
+Get-NetIPInterface -InterfaceAlias pqmesh -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-List Forwarding, WeakHostSend, WeakHostReceive, ConnectionState, InterfaceMetric, NlMtu | Out-String -Stream | Out-Log
+try { Find-NetRoute -RemoteIPAddress $ctl -ErrorAction Stop | Format-List IPAddress, InterfaceAlias, InterfaceIndex, DestinationPrefix, NextHop, RouteMetric | Out-String -Stream | Out-Log }
+catch { "Find-NetRoute: $($_.Exception.Message)" | Out-Log }
+Get-NetIPInterface -AddressFamily IPv4 | Where-Object Forwarding -eq Enabled | Format-Table InterfaceAlias, Forwarding -AutoSize | Out-String -Stream | Out-Log
+Run route print -4
+Section 'TCP to the control API: Windows-chosen source vs the overlay address'
+function TcpTest($src) {
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+        if ($src) { $c.Client.Bind((New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Parse($src)), 0)) }
+        $t = $c.ConnectAsync($ctl, [int]$port)
+        if ($t.Wait(5000) -and $c.Connected) { "connected from $($c.Client.LocalEndPoint)" } else { 'timed out (5 s)' }
+    } catch { "failed: $($_.Exception.InnerException.Message) $($_.Exception.Message)" } finally { $c.Close() }
+}
+"default source:  $(TcpTest $null)" | Out-Log
+"source $($me): $(TcpTest $me)" | Out-Log
+Section 'ping the control node, Windows-chosen source'
+Run ping -n 2 $ctl
 Section 'ping the control node over the tunnel'
 Run ping -n 4 -S $me $ctl
 Section 'agent status'

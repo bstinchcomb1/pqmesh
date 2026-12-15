@@ -366,3 +366,85 @@ func TestControlPort(t *testing.T) {
 		t.Fatalf("back to default: %d %v", s2.ControlPort, err)
 	}
 }
+
+// Subnet routes: only a rule whose --dst names a network grants it, only the
+// overlapping part, both ends learn the same grant (Routes on the client,
+// Reach on the router), the router itself stays unreachable without a device
+// rule, and split DNS goes only to devices that can reach its servers.
+func TestRoutesAndDNS(t *testing.T) {
+	s, tl := initState(t)
+	for _, n := range []string{"site", "laptop", "other"} {
+		if _, err := s.Sign(csr(t, tl, n), n, []string{"192.0.2.9"}, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lan := netip.MustParsePrefix("10.42.0.0/24")
+	if err := s.SetRoutes("site", []netip.Prefix{netip.MustParsePrefix("10.42.0.7/24")}); err == nil {
+		t.Fatal("route with host bits accepted")
+	}
+	if err := s.SetRoutes("site", []netip.Prefix{netip.MustParsePrefix("100.96.4.0/24")}); err == nil {
+		t.Fatal("route inside the overlay accepted")
+	}
+	if err := s.SetRoutes("site", []netip.Prefix{lan}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRoutes("other", []netip.Prefix{netip.MustParsePrefix("10.42.0.128/25")}); err == nil {
+		t.Fatal("overlapping routes on two routers accepted")
+	}
+	if err := s.AddACL(ACL{Src: []string{"laptop"}, Dst: []string{"10.42.0.0/25"}, Ports: []string{"tcp/443"}}); err == nil {
+		t.Fatal("ports on a network rule accepted")
+	}
+	if err := s.AddACL(ACL{Src: []string{"*"}, Dst: []string{"*"}, Name: "devices"}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := s.NetMapFor("laptop")
+	for _, p := range m.Peers {
+		if len(p.Routes) > 0 {
+			t.Fatalf("'*' must not grant routes: %s %v", p.Name, p.Routes)
+		}
+	}
+	if err := s.ClearACLs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddACL(ACL{Src: []string{"laptop"}, Dst: []string{"10.42.0.0/25"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDNS("corp.example.com", []netip.Addr{netip.MustParseAddr("10.42.0.53")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDNS("far.example.com", []netip.Addr{netip.MustParseAddr("10.42.0.200")}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.NetMapFor("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var site *netmap.Node
+	for i := range m.Peers {
+		if m.Peers[i].Name == "site" {
+			site = &m.Peers[i]
+		}
+		if m.Peers[i].Name == "other" {
+			t.Fatal("other is not reachable at all and must not be listed")
+		}
+	}
+	if site == nil || !site.NoDevice || len(site.Routes) != 1 || site.Routes[0].String() != "10.42.0.0/25" {
+		t.Fatalf("laptop's view of site: %+v", site)
+	}
+	if len(m.DNS) != 1 || m.DNS[0].Domain != "corp.example.com" {
+		t.Fatalf("DNS for laptop: %+v (only the server it can reach)", m.DNS)
+	}
+	r, _ := s.NetMapFor("site")
+	var lp *netmap.Node
+	for i := range r.Peers {
+		if r.Peers[i].Name == "laptop" {
+			lp = &r.Peers[i]
+		}
+	}
+	if lp == nil || !lp.NoDevice || len(lp.Reach) != 1 || lp.Reach[0].String() != "10.42.0.0/25" || len(r.Self.Routes) != 1 {
+		t.Fatalf("site's view of laptop: %+v, self routes %v", lp, r.Self.Routes)
+	}
+	if err := s.SetDNS("corp.example.com", nil); err != nil || len(s.DNS) != 1 {
+		t.Fatalf("remove: %v %+v", err, s.DNS)
+	}
+}

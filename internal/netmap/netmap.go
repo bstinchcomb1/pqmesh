@@ -27,8 +27,17 @@ type Node struct {
 	Name string `json:"name"`
 	// OverlayIP is the node's stable address inside the mesh (e.g. 100.96.0.7).
 	OverlayIP netip.Addr `json:"overlay_ip"`
-	// Routes are extra prefixes this node advertises (subnet router), optional.
+	// Routes are networks behind this node that it forwards to (a subnet
+	// router: e.g. the LAN behind a site's appliance). In a node's own entry,
+	// everything it routes; in a peer entry, only the part of the peer's
+	// routes that the receiving node may reach.
 	Routes []netip.Prefix `json:"routes,omitempty"`
+	// Reach, in a peer entry: the part of the receiving node's own routes
+	// that this peer may reach.
+	Reach []netip.Prefix `json:"reach,omitempty"`
+	// NoDevice, in a peer entry: the two nodes may not reach each other's
+	// overlay addresses; the peer is listed only for routes (Routes, Reach).
+	NoDevice bool `json:"no_device,omitempty"`
 	// Endpoints are reachable underlay addresses (IP or IP:port).
 	Endpoints []string `json:"endpoints,omitempty"`
 	// IKEPort is the UDP port charon listens on (500 unless the host already
@@ -43,6 +52,43 @@ type Node struct {
 	// Ports, in a peer entry, restricts traffic with that peer to these
 	// services; nil allows everything.
 	Ports *PortRules `json:"ports,omitempty"`
+}
+
+// DNSRoute sends queries for names in Domain (and its subdomains) to
+// Servers: split DNS, so internal names resolve to their internal addresses
+// (behind a subnet router) while everything else uses the normal resolver.
+type DNSRoute struct {
+	Domain  string       `json:"domain"`
+	Servers []netip.Addr `json:"servers"`
+}
+
+var domainRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidateDomain checks a split-DNS domain: lower-case DNS labels, no
+// trailing dot, not a bare top-level domain.
+func ValidateDomain(d string) error {
+	if len(d) > 253 || !domainRE.MatchString(d) {
+		return fmt.Errorf("invalid DNS domain %q (lower-case labels, e.g. corp.example.com)", d)
+	}
+	return nil
+}
+
+// ValidateRoute checks a subnet route: a network address (host bits zero),
+// not the default route, and outside the overlay range.
+func ValidateRoute(p, overlay netip.Prefix) error {
+	switch {
+	case !p.IsValid():
+		return fmt.Errorf("invalid route %q", p)
+	case p != p.Masked():
+		return fmt.Errorf("route %s has host bits set (did you mean %s?)", p, p.Masked())
+	case p.Bits() == 0:
+		return fmt.Errorf("route %s: a default route (exit node) is not supported", p)
+	case overlay.IsValid() && p.Overlaps(overlay):
+		return fmt.Errorf("route %s overlaps the overlay range %s", p, overlay)
+	case overlay.IsValid() && p.Addr().Is4() != overlay.Addr().Is4():
+		return fmt.Errorf("route %s: the overlay range %s is another IP version", p, overlay)
+	}
+	return nil
 }
 
 // NetMap is what a node receives from the control server.
@@ -73,6 +119,8 @@ type NetMap struct {
 	// ControlPort is the control API's TCP port (0: the agent's
 	// --control-port, default 8080).
 	ControlPort int `json:"control_port,omitempty"`
+	// DNS is split DNS for internal names (see DNSRoute).
+	DNS []DNSRoute `json:"dns,omitempty"`
 	// OverlayCIDR is the whole overlay range (anti-spoofing scope).
 	OverlayCIDR netip.Prefix `json:"overlay_cidr"`
 }
@@ -105,6 +153,24 @@ func (m *NetMap) Validate() error {
 		if n.Ports != nil {
 			if err := n.Ports.validate(); err != nil {
 				return fmt.Errorf("netmap: peer %q: %w", n.Name, err)
+			}
+		}
+		for _, r := range append(append([]netip.Prefix{}, n.Routes...), n.Reach...) {
+			if err := ValidateRoute(r, m.OverlayCIDR); err != nil {
+				return fmt.Errorf("netmap: %s: %w", n.Name, err)
+			}
+		}
+	}
+	for _, d := range m.DNS {
+		if err := ValidateDomain(d.Domain); err != nil {
+			return fmt.Errorf("netmap: %w", err)
+		}
+		if len(d.Servers) == 0 {
+			return fmt.Errorf("netmap: DNS domain %s has no servers", d.Domain)
+		}
+		for _, a := range d.Servers {
+			if !a.IsValid() {
+				return fmt.Errorf("netmap: DNS domain %s: invalid server", d.Domain)
 			}
 		}
 	}

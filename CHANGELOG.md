@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 First public preview.
 
 ### Fixed
+- `lab/sso-interop.sh` stops the servers it starts (the libipsec CI job hung for hours
+  after every check had passed); CI jobs and long steps have timeouts.
 - At boot, `pqmeshd up` waits for charon's VICI socket (up to 5 minutes) and
   `pqmesh-control serve` waits for its overlay address, instead of exiting and being
   restarted by systemd.
@@ -20,6 +22,19 @@ First public preview.
   is off.
 
 ### Added
+- Join tokens: `pqmesh-control authkey --create` prints a token and `pqmeshd join <token>
+  --name N` enrols the device (Docker: `PQMESH_JOIN_TOKEN`; Windows: `install.ps1 -Join`).
+  The token carries a one-time ML-DSA-87 key that signs the request (the control node
+  stores only its public half) and the CA's fingerprint, which the device checks; the
+  control node answers on a join listener (TCP 7444, `serve --join-listen`).
+- Subnet routers and split DNS: `pqmesh-control device --route NET` makes a node route
+  to the network behind it, rules grant networks (`acl --dst 10.20.0.0/24`), and
+  `pqmesh-control dns --domain D --server IP` sends internal domains to internal DNS
+  servers. Routed traffic gets its own CHILD_SAs on both ends; Linux routers forward and
+  masquerade; Windows clients route the networks to the pqmesh adapter and add NRPT
+  rules (docs/ROUTES.md). Lab scenario 11 reaches an HTTPS app on a LAN behind a router
+  by name, with its own certificate.
+- docs/QUICKSTART.md for preview testers.
 - Windows (experimental): strongSwan's Windows service (`charon-svc`, IPsec through the
   Windows Filtering Platform) and OpenSSL with the FIPS provider cross-compiled with
   MinGW; `pqmeshd` puts the overlay address on its own loopback adapter
@@ -28,7 +43,11 @@ First public preview.
   CNSA 2.0 tunnel up, overlay traffic flowing, `pqverify` compliant. strongSwan's
   Windows backend keeps a trap policy's block filter in front of the SA, so on
   Windows the agent uses no trap policies: it keeps a tunnel up to every peer it can
-  dial (the overlay route still ends at the loopback adapter, so it fails closed).
+  dial. Nothing answers ARP on a loopback adapter, and Windows routes around a next hop
+  whose ARP entry is "Unreachable" (out of the default route, from the wrong address):
+  the agent keeps permanent ARP entries for the gateway and every peer and routes the
+  overlay range and subnet routes via that gateway, so traffic with no tunnel ends at
+  the adapter.
 - The control API port is configurable (`pqmesh-control init --control-port`,
   `serve --port`, Docker `PQMESH_CONTROL_PORT`) and travels in every netmap
   (`control_port`), so devices follow it.

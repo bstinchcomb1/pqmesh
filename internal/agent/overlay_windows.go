@@ -8,10 +8,13 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -38,28 +41,42 @@ func powershell(script string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// EnsureOverlay puts the overlay address on the pqmesh adapter and routes
-// the overlay range to it (idempotent).
+var overlayState struct {
+	sync.Mutex
+	last string
+	at   time.Time
+}
+
+// EnsureOverlay sets up the pqmesh adapter (idempotent):
+//
+//   - the overlay address, with the overlay range's prefix length;
+//   - permanent ARP entries for the gateway (the control node's overlay
+//     address) and every peer. Nothing answers ARP on a loopback adapter, and
+//     Windows routes around a next hop whose ARP entry is "Unreachable": it
+//     would send overlay traffic out of the default route, unencrypted and
+//     from the wrong source address;
+//   - routes for the overlay range and every subnet route the netmap allows,
+//     via that gateway, so traffic with no tunnel ends at the adapter (fail
+//     closed) and traffic with one matches its IPsec policy;
+//   - split DNS: NRPT rules (comment "pqmesh") for the netmap's domains.
+//
+// Starting PowerShell costs ~0.5 s of CPU, so an unchanged state is checked
+// again only every 30 s.
 func EnsureOverlay(m *netmap.NetMap) error {
-	ip := m.Self.OverlayIP.String()
-	cidr := m.OverlayCIDR.String()
-	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
-$a = Get-NetAdapter -Name '%[1]s' -ErrorAction SilentlyContinue
-if (-not $a) { throw "no network adapter named %[1]s: run 'pqmeshd install-adapter' (as administrator)" }
-if ($a.Status -ne 'Up') { Enable-NetAdapter -Name '%[1]s' -Confirm:$false }
-$have = Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
-foreach ($h in $have) { if ($h.IPAddress -ne '%[2]s') { Remove-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress $h.IPAddress -Confirm:$false } }
-if (-not ($have | Where-Object { $_.IPAddress -eq '%[2]s' })) {
-  New-NetIPAddress -InterfaceIndex $a.ifIndex -IPAddress '%[2]s' -PrefixLength 32 -PolicyStore ActiveStore | Out-Null
-}
-if ('%[3]s' -ne 'invalid Prefix') {
-  if (-not (Get-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix '%[3]s' -ErrorAction SilentlyContinue)) {
-    New-NetRoute -InterfaceIndex $a.ifIndex -DestinationPrefix '%[3]s' -NextHop 0.0.0.0 -RouteMetric 1 -PolicyStore ActiveStore | Out-Null
-  }
-}
-Set-DnsClient -InterfaceIndex $a.ifIndex -RegisterThisConnectionsAddress $false -ErrorAction SilentlyContinue`, AdapterName, ip, cidr)
-	_, err := powershell(script)
-	return err
+	script, err := overlayScript(withoutLocal(m, localPrefixes()))
+	if err != nil {
+		return err
+	}
+	overlayState.Lock()
+	defer overlayState.Unlock()
+	if script == overlayState.last && time.Since(overlayState.at) < 30*time.Second {
+		return nil
+	}
+	if _, err := powershell(script); err != nil {
+		return err
+	}
+	overlayState.last, overlayState.at = script, time.Now()
+	return nil
 }
 
 // SetupAPI, for creating the loopback adapter the way devcon does.
@@ -172,4 +189,33 @@ func loopbackIndexes() (map[string]bool, error) {
 		m[l] = true
 	}
 	return m, nil
+}
+
+// localPrefixes lists the IPv4/IPv6 networks of this device's other
+// interfaces (not the pqmesh adapter, not loopback).
+func localPrefixes() []netip.Prefix {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, ifc := range ifs {
+		if ifc.Name == AdapterName || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP)
+			if !ok || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			ones, _ := n.Mask.Size()
+			out = append(out, netip.PrefixFrom(ip.Unmap(), ones).Masked())
+		}
+	}
+	return out
 }

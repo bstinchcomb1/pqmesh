@@ -78,6 +78,16 @@ sudo pqmesh-control acl --src tag:server --dst tag:opengear --rule-name "servers
 
 ### Enrol a node
 
+With a join token (`pqmesh-control authkey --create` on the control node) the device
+enrols itself, and nothing needs to be copied back and forth:
+
+```bash
+sudo pqmeshd join '<token>' --dir /etc/pqmesh --name web-1
+sudo systemctl start pqmesh-charon pqmeshd
+```
+
+Without a token, sign the device's request on the control node:
+
 ```bash
 # on the node
 sudo pqmeshd keygen --dir /etc/pqmesh --name web-1     # key never leaves the node

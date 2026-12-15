@@ -6,6 +6,7 @@ package control
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"sort"
@@ -347,6 +348,8 @@ type Directory struct {
 	Users   []User        `json:"users,omitempty"`
 	Devices []DeviceEntry `json:"devices,omitempty"`
 	Rules   []ACL         `json:"rules,omitempty"`
+	// DNS: split-DNS domains; import adds or updates these, others stay.
+	DNS []netmap.DNSRoute `json:"dns,omitempty"`
 }
 
 // DeviceEntry is a device's owner and device groups in a Directory.
@@ -354,6 +357,9 @@ type DeviceEntry struct {
 	Name  string   `json:"name"`
 	Owner string   `json:"owner,omitempty"`
 	Tags  []string `json:"tags,omitempty"`
+	// Routes: the networks the device routes to. On import, left out (null)
+	// keeps the device's routes; [] removes them.
+	Routes *[]netip.Prefix `json:"routes,omitempty"`
 }
 
 // Export returns the current directory.
@@ -376,9 +382,15 @@ func (s *State) Export() Directory {
 		d.Users = append(d.Users, *s.Users[n])
 	}
 	for _, n := range s.SortedNames() {
-		d.Devices = append(d.Devices, DeviceEntry{Name: n, Owner: s.Owners[n], Tags: s.Nodes[n].Tags})
+		e := DeviceEntry{Name: n, Owner: s.Owners[n], Tags: s.Nodes[n].Tags}
+		if r := s.Nodes[n].Routes; len(r) > 0 {
+			rs := append([]netip.Prefix{}, r...)
+			e.Routes = &rs
+		}
+		d.Devices = append(d.Devices, e)
 	}
 	d.Rules = append(d.Rules, s.ACLs...)
+	d.DNS = append(d.DNS, s.DNS...)
 	return d
 }
 
@@ -420,6 +432,19 @@ func (s *State) Import(d Directory, o ImportOptions) (string, error) {
 			if !tagRE.MatchString(t) {
 				return "", fmt.Errorf("%s: invalid device group %q", dv.Name, t)
 			}
+		}
+		if dv.Routes != nil {
+			for _, r := range *dv.Routes {
+				if err := netmap.ValidateRoute(r, s.CIDR); err != nil {
+					return "", fmt.Errorf("%s: %w", dv.Name, err)
+				}
+			}
+		}
+	}
+	for i := range d.DNS {
+		d.DNS[i].Domain = strings.TrimSuffix(strings.ToLower(d.DNS[i].Domain), ".")
+		if err := netmap.ValidateDomain(d.DNS[i].Domain); err != nil || len(d.DNS[i].Servers) == 0 {
+			return "", fmt.Errorf("dns %q: needs a valid domain and at least one server", d.DNS[i].Domain)
 		}
 	}
 	for i := range d.Rules {
@@ -483,7 +508,35 @@ func (s *State) Import(d Directory, o ImportOptions) (string, error) {
 			ts := append([]string{}, dv.Tags...)
 			sort.Strings(ts)
 			n.Tags = dedupe(ts)
+			if dv.Routes != nil {
+				n.Routes = NormPrefixes(*dv.Routes)
+			}
 		}
+		// routes of different devices may not overlap
+		for _, a := range s.SortedNames() {
+			for _, b := range s.SortedNames() {
+				if a >= b {
+					continue
+				}
+				for _, x := range s.Nodes[a].Routes {
+					for _, y := range s.Nodes[b].Routes {
+						if x.Overlaps(y) {
+							return fmt.Errorf("route %s of %s overlaps %s of %s", x, a, y, b)
+						}
+					}
+				}
+			}
+		}
+		for _, nd := range d.DNS {
+			var keep []netmap.DNSRoute
+			for _, x := range s.DNS {
+				if x.Domain != nd.Domain {
+					keep = append(keep, x)
+				}
+			}
+			s.DNS = append(keep, nd)
+		}
+		sort.Slice(s.DNS, func(i, j int) bool { return s.DNS[i].Domain < s.DNS[j].Domain })
 		added := 0
 		if o.ReplaceRules {
 			s.ACLs = append([]ACL{}, d.Rules...)

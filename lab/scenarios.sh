@@ -12,6 +12,11 @@
 #   5. Enrolment refuses a classical (ECDSA P-384) key
 #   6. Control API refuses callers outside the overlay
 #   7. Certificate renewal reaches the node and survives a re-authentication
+#   8-10. Revocation, service rules, CA rollover
+#   11. Subnet router + split DNS: an HTTPS app with its own certificate on a
+#       LAN behind node-b, reached by name from node-a with full TLS checks
+#   12. Enrolment with a join token (pqmeshd join): single use, revocation,
+#       and a token whose CA fingerprint was altered
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LAB=${LAB_DIR:-/tmp/pqmesh-lab}
@@ -232,6 +237,127 @@ if wait_for 20 bash -c "[ \$(grep -c 'IKE_SA pqmesh-node-a\[[0-9]*\] established
    wait_for 15 ping_ok node-b node-a; then
   pass "full re-authentication under the new CA only succeeded; traffic flows"
 else fail "re-authentication after the rollover failed"; fi
+
+echo "== 11. subnet router: an HTTPS app with its own certificate on a LAN behind node-b"
+# lan42 hangs off node-b and has NO route back to the overlay: replies only
+# come back if node-b forwards and masquerades. It serves https://app.corp.test
+# with a certificate from its own CA, and DNS for corp.test.
+W=$LAB/lan42; rm -rf "$W"; mkdir -p "$W"
+ip netns del lan42 2>/dev/null
+ip netns add lan42
+ip link add v-lan42 netns node-b type veth peer name eth0 netns lan42
+ip -n node-b addr add 10.42.0.1/24 dev v-lan42; ip -n node-b link set v-lan42 up
+ip -n lan42 link set lo up; ip -n lan42 addr add 10.42.0.10/24 dev eth0
+ip -n lan42 addr add 10.42.0.53/24 dev eth0; ip -n lan42 link set eth0 up
+o() { env -u OPENSSL_CONF -u OPENSSL_MODULES openssl "$@" >/dev/null 2>&1; }
+o req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$W/ca.key" -out "$W/ca.pem" -days 2 -subj /CN=lan42-test-ca
+o req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$W/app.key" -out "$W/app.csr" -subj /CN=app.corp.test
+printf 'subjectAltName=DNS:app.corp.test\nextendedKeyUsage=serverAuth\n' >"$W/ext"
+o x509 -req -in "$W/app.csr" -CA "$W/ca.pem" -CAkey "$W/ca.key" -CAcreateserial -days 2 -extfile "$W/ext" -out "$W/app.pem"
+ip netns exec lan42 timeout 240 python3 -I -c '
+import http.server, ssl, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        b = b"internal app via pqmesh\n"
+        s.send_response(200); s.send_header("Content-Length", str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s, *a): pass
+srv = http.server.HTTPServer(("10.42.0.10", 443), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True); srv.serve_forever()' "$W/app.pem" "$W/app.key" </dev/null >/dev/null 2>&1 &
+ip netns exec lan42 timeout 240 python3 -I -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("10.42.0.53", 53))
+while True:
+    q, a = s.recvfrom(512)
+    i, labels = 12, []
+    while q[i]:
+        labels.append(q[i+1:i+1+q[i]].decode()); i += 1 + q[i]
+    question = q[12:i+5]
+    if ".".join(labels).lower() == "app.corp.test" and q[i+1:i+3] == b"\x00\x01":
+        s.sendto(q[:2] + b"\x81\x80" + q[4:6] + b"\x00\x01\x00\x00\x00\x00" + question +
+                 b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton("10.42.0.10"), a)
+    else:
+        s.sendto(q[:2] + b"\x81\x83" + q[4:6] + b"\x00\x00\x00\x00\x00\x00" + question, a)' </dev/null >/dev/null 2>&1 &
+sleep 1
+# what any application does: no source address chosen, the route decides
+resolve() { in_node "$1" timeout 6 python3 -I -c '
+import socket, sys
+q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"".join(bytes([len(x)]) + x.encode() for x in sys.argv[1].split(".")) + b"\x00\x00\x01\x00\x01"
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4); s.sendto(q, (sys.argv[2], 53))
+r = s.recv(512); print(socket.inet_ntoa(r[-4:]) if r[3] & 15 == 0 and r[6:8] != b"\0\0" else "NXDOMAIN")' app.corp.test "$2" 2>/dev/null; }
+https_ok() { in_node "$1" curl -s --noproxy "*" --max-time 6 --cacert "$W/ca.pem" --resolve "app.corp.test:443:$2" https://app.corp.test/ 2>/dev/null | grep -q 'internal app via pqmesh'; }
+ctl acl --clear >/dev/null
+ctl device --name node-b --route 10.42.0.0/24 >/dev/null
+ctl acl --src node-a --dst 10.42.0.0/24 --rule-name "lab: node-a to the LAN behind node-b" >/dev/null
+ctl dns --domain corp.test --server 10.42.0.53 >/dev/null
+routes_child() { children node-a pqmesh-node-b | grep -q 'routes-to:'; }
+if wait_for 25 routes_child; then pass "node-a's connection to node-b carries a routes-to CHILD_SA for 10.42.0.0/24 only"
+else fail "no routes-to child on node-a: $(children node-a pqmesh-node-b | tr -s ' \n' ' ')"; fi
+fwd() { in_node node-b iptables -S FORWARD 2>/dev/null | grep -c 'pqmesh-route'; }
+if wait_for 15 bash -c "[ \$(nsenter -t $(pid_of node-b) -m -n -- iptables -t nat -S POSTROUTING 2>/dev/null | grep -c pqmesh-route) -ge 1 ]" &&
+   [ "$(in_node node-b cat /proc/sys/net/ipv4/ip_forward)" = 1 ] && [ "$(fwd)" -ge 2 ]; then
+  pass "node-b (the router) turned on forwarding and added its forward and masquerade rules"
+else fail "router rules on node-b: forward=$(in_node node-b cat /proc/sys/net/ipv4/ip_forward) rules=$(fwd)"; fi
+if wait_for 15 bash -c "jq -e '.dns[]? | select(.domain==\"corp.test\")' '$LAB/node-a/netmap.json' >/dev/null"; then
+  pass "node-a's netmap carries split DNS for corp.test -> 10.42.0.53"
+else fail "node-a did not get the corp.test DNS route"; fi
+if ! jq -e '.dns[]?' "$LAB/control/netmap.json" >/dev/null 2>&1; then pass "the control node, which may not reach 10.42.0.53, gets no DNS route"
+else fail "control got a DNS route it cannot use"; fi
+ip=""
+for _ in $(seq 15); do ip=$(resolve node-a 10.42.0.53); [ "$ip" = 10.42.0.10 ] && break; sleep 1; done
+if [ "$ip" = 10.42.0.10 ]; then
+  pass "node-a resolves app.corp.test via the LAN's DNS server through the tunnel: $ip"
+else fail "DNS through the tunnel: got '$ip'"; fi
+if wait_for 10 https_ok node-a 10.42.0.10; then
+  pass "node-a opens https://app.corp.test: the app's own certificate verifies for its real name, no proxy, no port forward"
+else fail "https://app.corp.test from node-a failed"; fi
+if ! ping_ok node-a node-b; then pass "the rule grants the LAN, not node-b itself: node-a cannot reach node-b's overlay address"
+else fail "node-a reached node-b's overlay address with only a network rule"; fi
+if ! in_node control curl -s --noproxy "*" --max-time 4 --cacert "$W/ca.pem" --resolve app.corp.test:443:10.42.0.10 https://app.corp.test/ >/dev/null 2>&1; then
+  pass "a device without a rule (the control node) cannot reach the LAN"
+else fail "the control node reached the LAN without a rule"; fi
+# withdraw the route: the rules go, and the LAN is out of reach again
+ctl device --name node-b --route - >/dev/null
+ctl dns --domain corp.test --remove >/dev/null
+if wait_for 20 bash -c "[ \$(nsenter -t $(pid_of node-b) -m -n -- iptables -S FORWARD 2>/dev/null | grep -c pqmesh-route) = 0 ]" &&
+   wait_for 10 bash -c "! nsenter -t $(pid_of node-a) -m -n -- curl -s --noproxy '*' --max-time 3 --cacert '$W/ca.pem' --resolve app.corp.test:443:10.42.0.10 https://app.corp.test/ >/dev/null 2>&1"; then
+  pass "route withdrawn: node-b removed its forward/masquerade rules and node-a can no longer reach the LAN"
+else fail "withdrawing the route left rules or access behind"; fi
+ip netns pids lan42 2>/dev/null | xargs -r kill 2>/dev/null
+ip -n node-b link del v-lan42 2>/dev/null; ip netns del lan42 2>/dev/null
+ctl acl --clear >/dev/null
+ctl acl --src '*' --dst '*' --rule-name "lab: full mesh" >/dev/null
+if wait_for 20 ping_ok node-a node-b; then pass "full mesh restored"; else fail "full mesh not restored after scenario 11"; fi
+
+echo "== 12. enrolment with a join token"
+J=$LAB/joiner; rm -rf "$J" "$J"2 "$J"3
+tok=$(ctl authkey --create --tag tag:lab-joined --expires 10m --endpoint "$(jq -r '.self.endpoints[0]' "$LAB/control/netmap.json" | cut -d: -f1):7444" 2>/dev/null)
+joinas() { in_node node-a env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmeshd" join "$1" --name "$2" --dir "$3" 2>&1; }
+out=$(joinas "$tok" joiner "$J")
+if [ -f "$J/netmap.json" ] && ctl devices | grep -q '^joiner .*tag:lab-joined'; then
+  pass "pqmeshd join enrolled 'joiner' with the token's device group: $(tail -n1 <<<"$out" | cut -c1-80)"
+else fail "join with a fresh token: $out"; fi
+if [ "$(jq -r '.peers | length' "$J/netmap.json")" = 1 ] && [ "$(jq -r '.peers[0].overlay_ip' "$J/netmap.json")" = "$(jq -r .control_overlay_ip "$J/netmap.json")" ]; then
+  pass "the first netmap names only the control node (the rest comes through the tunnel)"
+else fail "first netmap peers: $(jq -c '[.peers[].name]' "$J/netmap.json")"; fi
+out=$(joinas "$tok" joiner2 "$J"2)
+if [ ! -f "$J"2/netmap.json ] && grep -q 'refused' <<<"$out"; then pass "the single-use token is refused the second time"
+else fail "single-use token reused: $out"; fi
+tok3=$(ctl authkey --create --reusable --expires 10m --endpoint "$(jq -r '.self.endpoints[0]' "$LAB/control/netmap.json" | cut -d: -f1):7444" 2>/dev/null)
+id3=$(ctl authkey --list --json | jq -r '.[-1].id')
+# alter the CA fingerprint inside the token (bytes 40-87 of the payload)
+bad=$(python3 -I -c 'import base64,sys
+t=sys.argv[1]; b=bytearray(base64.urlsafe_b64decode(t[5:]+"=="*2)); b[40]^=1
+print("pqj1."+base64.urlsafe_b64encode(bytes(b)).decode().rstrip("="))' "$tok3")
+out=$(joinas "$bad" joiner3 "$J"3)
+if [ ! -f "$J"3/netmap.json ] && grep -q 'not the one in the token' <<<"$out"; then
+  pass "a token whose CA fingerprint was altered: the device refuses the answer (no planted CA)"
+else fail "altered CA fingerprint accepted: $out"; fi
+ctl remove --name joiner3 >/dev/null 2>&1
+ctl authkey --revoke "$id3" >/dev/null
+out=$(joinas "$tok3" joiner4 "$J"3)
+if grep -q 'refused' <<<"$out"; then pass "a revoked token is refused"; else fail "revoked token: $out"; fi
+ctl remove --name joiner >/dev/null 2>&1
 
 echo; echo "Scenario summary"; printf '%s\n' "${RESULTS[@]}"
 f=$(printf '%s\n' "${RESULTS[@]}" | grep -c '^FAIL'); echo "$((${#RESULTS[@]} - f)) passed, $f failed"

@@ -315,3 +315,73 @@ func (t Tool) CertPublicKey(certPEM []byte) (pubPEM []byte, subject string, err 
 	}
 	return []byte(out[b:e+len("-----END PUBLIC KEY-----")] + "\n"), subject, nil
 }
+
+// PublicKey returns the public key of a private key file (PEM SPKI).
+func (t Tool) PublicKey(keyPath string) ([]byte, error) {
+	out, err := t.Run("pkey", "-in", keyPath, "-pubout")
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
+}
+
+// SignMLDSA signs data (the whole message, "pure" ML-DSA) with an ML-DSA
+// private key file, in the FIPS provider.
+func (t Tool) SignMLDSA(keyPath string, data []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "pqmesh-sign-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	msg, sig := dir+"/data.bin", dir+"/sig.bin"
+	if err := os.WriteFile(msg, data, 0o600); err != nil {
+		return nil, err
+	}
+	if _, err := t.Run(append([]string{"pkeyutl", "-sign", "-inkey", keyPath, "-rawin", "-in", msg, "-out", sig}, fipsProps...)...); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(sig)
+}
+
+// VerifyMLDSA checks a pure ML-DSA signature over data with a public key
+// (PEM SPKI), in the FIPS provider. It returns nil only for a valid signature.
+func (t Tool) VerifyMLDSA(pubPEM, data, sig []byte) error {
+	dir, err := os.MkdirTemp("", "pqmesh-verify-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	pub, sg, msg := dir+"/pub.pem", dir+"/sig.bin", dir+"/data.bin"
+	for f, b := range map[string][]byte{pub: pubPEM, sg: sig, msg: data} {
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			return err
+		}
+	}
+	out, err := t.Run(append([]string{"pkeyutl", "-verify", "-pubin", "-inkey", pub, "-rawin", "-in", msg, "-sigfile", sg}, fipsProps...)...)
+	if err != nil || !strings.Contains(out, "Signature Verified Successfully") {
+		return fmt.Errorf("signature does not verify")
+	}
+	return nil
+}
+
+// VerifyCert checks that certPEM is signed by the CA certificate caPEM and
+// valid now (openssl verify, in the FIPS provider).
+func (t Tool) VerifyCert(caPEM, certPEM []byte) error {
+	dir, err := os.MkdirTemp("", "pqmesh-vcert-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	ca, c := dir+"/ca.pem", dir+"/c.pem"
+	if err := os.WriteFile(ca, caPEM, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(c, certPEM, 0o600); err != nil {
+		return err
+	}
+	out, err := t.Run("verify", "-x509_strict", "-CAfile", ca, c)
+	if err != nil || !strings.Contains(out, ": OK") {
+		return fmt.Errorf("certificate does not verify against the CA: %v", err)
+	}
+	return nil
+}

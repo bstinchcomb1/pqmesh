@@ -39,13 +39,37 @@ type ACL struct {
 	Ports []string `json:"ports,omitempty"`
 }
 
+// Dst may also hold networks behind subnet routers ("10.1.0.0/24"): Src may
+// open connections into that part of any route a node advertises (one way;
+// replies flow back). A device selector never grants a route, not even "*".
+
 // validate checks a rule and normalises its ports.
 func (a *ACL) validate() error {
 	if len(a.Src) == 0 || len(a.Dst) == 0 {
 		return errors.New("acl needs --src and --dst")
 	}
-	if err := validateSelectors(append(append([]string{}, a.Src...), a.Dst...)); err != nil {
+	var devDst []string
+	nets := 0
+	for i, d := range a.Dst {
+		if !strings.Contains(d, "/") {
+			devDst = append(devDst, d)
+			continue
+		}
+		p, err := netip.ParsePrefix(d)
+		if err != nil {
+			return fmt.Errorf("invalid network %q in --dst: %v", d, err)
+		}
+		if err := netmap.ValidateRoute(p, netip.Prefix{}); err != nil {
+			return err
+		}
+		a.Dst[i] = p.String()
+		nets++
+	}
+	if err := validateSelectors(append(append([]string{}, a.Src...), devDst...)); err != nil {
 		return err
+	}
+	if nets > 0 && len(a.Ports) > 0 {
+		return errors.New("service rules (--port) for networks behind subnet routers are not supported yet: give the network without --port")
 	}
 	if len(a.Ports) > 0 {
 		p, err := netmap.NormPorts(a.Ports)
@@ -82,6 +106,11 @@ type State struct {
 	// ControlPort is the control API's TCP port on the control node's overlay
 	// address (0 = DefaultControlPort). Every netmap carries it.
 	ControlPort int `json:"control_port,omitempty"`
+	// DNS is split DNS: internal domains and the servers that answer for
+	// them (usually behind a subnet router).
+	DNS []netmap.DNSRoute `json:"dns,omitempty"`
+	// AuthKeys are join keys (authkeys.go).
+	AuthKeys []AuthKey `json:"auth_keys,omitempty"`
 	// Rollover is set while the root CA is being replaced (rollover.go).
 	Rollover *Rollover         `json:"rollover,omitempty"`
 	Users    map[string]*User  `json:"users,omitempty"`
@@ -557,15 +586,177 @@ func (s *State) NetMapFor(name string) (*netmap.NetMap, error) {
 			continue
 		}
 		ok, ports := s.Access(self, p)
-		if !ok {
+		routes, reach := s.RoutesFor(self, p), s.RoutesFor(p, self)
+		if !ok && len(routes) == 0 && len(reach) == 0 {
 			continue
 		}
 		peer := *p
 		peer.CertPEM = "" // peers are authenticated via the CA, not pinned certs
 		peer.Ports = ports
+		peer.Routes, peer.Reach, peer.NoDevice = routes, reach, !ok
+		if !ok {
+			peer.Ports = nil
+		}
 		m.Peers = append(m.Peers, peer)
 	}
+	m.DNS = s.dnsFor(m)
 	return m, m.Validate()
+}
+
+// RoutesFor returns the part of router's routes that src may reach: each
+// rule whose Src matches src and whose Dst names a network overlapping one of
+// the routes grants the overlap.
+func (s *State) RoutesFor(src, router *netmap.Node) []netip.Prefix {
+	if len(router.Routes) == 0 || src.Name == router.Name {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, r := range s.ACLs {
+		if !s.anyMatch(r.Src, src) {
+			continue
+		}
+		for _, d := range r.Dst {
+			p, err := netip.ParsePrefix(d)
+			if err != nil {
+				continue // a device selector
+			}
+			for _, rt := range router.Routes {
+				switch {
+				case !p.Overlaps(rt):
+				case p.Bits() >= rt.Bits():
+					out = append(out, p)
+				default:
+					out = append(out, rt)
+				}
+			}
+		}
+	}
+	return NormPrefixes(out)
+}
+
+// NormPrefixes sorts prefixes and drops duplicates and any prefix inside
+// another one in the list.
+func NormPrefixes(in []netip.Prefix) []netip.Prefix {
+	if len(in) == 0 {
+		return nil
+	}
+	ps := append([]netip.Prefix{}, in...)
+	sort.Slice(ps, func(i, j int) bool {
+		if ps[i].Bits() != ps[j].Bits() {
+			return ps[i].Bits() < ps[j].Bits()
+		}
+		return ps[i].Addr().Less(ps[j].Addr())
+	})
+	var out []netip.Prefix
+next:
+	for _, p := range ps {
+		for _, k := range out {
+			if k.Bits() <= p.Bits() && k.Contains(p.Addr()) {
+				continue next
+			}
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Addr().Less(out[j].Addr()) })
+	return out
+}
+
+// dnsFor returns the split-DNS domains whose servers this node can reach:
+// each server must be a peer's overlay address it may reach or inside a route
+// it may reach. (A server it cannot reach would only make those names fail.)
+func (s *State) dnsFor(m *netmap.NetMap) []netmap.DNSRoute {
+	reachable := func(a netip.Addr) bool {
+		for _, p := range m.Peers {
+			if !p.NoDevice && p.OverlayIP == a {
+				return true
+			}
+			for _, r := range p.Routes {
+				if r.Contains(a) {
+					return true
+				}
+			}
+		}
+		for _, r := range m.Self.Routes {
+			if r.Contains(a) { // a subnet router reaches its own LAN directly
+				return true
+			}
+		}
+		return false
+	}
+	var out []netmap.DNSRoute
+	for _, d := range s.DNS {
+		ok := len(d.Servers) > 0
+		for _, a := range d.Servers {
+			ok = ok && reachable(a)
+		}
+		if ok {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// SetRoutes sets the networks a device routes to (it becomes a subnet
+// router). Routes may not overlap the overlay range or another device's
+// routes. Access to them is granted by rules whose --dst names a network.
+func (s *State) SetRoutes(name string, routes []netip.Prefix) error {
+	for _, r := range routes {
+		if err := netmap.ValidateRoute(r, s.CIDR); err != nil {
+			return err
+		}
+	}
+	routes = NormPrefixes(routes)
+	return s.mutate(func() error {
+		n := s.Nodes[name]
+		if n == nil {
+			return fmt.Errorf("no device %q", name)
+		}
+		for _, on := range s.SortedNames() {
+			if on == name {
+				continue
+			}
+			for _, o := range s.Nodes[on].Routes {
+				for _, r := range routes {
+					if r.Overlaps(o) {
+						return fmt.Errorf("route %s overlaps %s, routed by %s", r, o, on)
+					}
+				}
+			}
+		}
+		n.Routes = routes
+		return nil
+	})
+}
+
+// SetDNS sets (servers non-empty) or removes (servers empty) a split-DNS
+// domain.
+func (s *State) SetDNS(domain string, servers []netip.Addr) error {
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	if err := netmap.ValidateDomain(domain); err != nil {
+		return err
+	}
+	if !strings.Contains(domain, ".") {
+		return fmt.Errorf("DNS domain %q: give at least two labels (e.g. corp.example.com)", domain)
+	}
+	for _, a := range servers {
+		if !a.IsValid() {
+			return fmt.Errorf("invalid DNS server address")
+		}
+	}
+	return s.mutate(func() error {
+		var keep []netmap.DNSRoute
+		for _, d := range s.DNS {
+			if d.Domain != domain {
+				keep = append(keep, d)
+			}
+		}
+		if len(servers) > 0 {
+			keep = append(keep, netmap.DNSRoute{Domain: domain, Servers: servers})
+		}
+		sort.Slice(keep, func(i, j int) bool { return keep[i].Domain < keep[j].Domain })
+		s.DNS = keep
+		return nil
+	})
 }
 
 // SortedNames returns node names in order.

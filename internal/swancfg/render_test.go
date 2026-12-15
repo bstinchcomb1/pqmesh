@@ -49,8 +49,12 @@ func TestConnUsesProfile(t *testing.T) {
 	if ch.List("esp_proposals")[0] != cnsa2.ESPProposal {
 		t.Fatal("esp proposal")
 	}
-	if rts := ch.List("remote_ts"); len(rts) != 2 || rts[1] != "10.20.0.0/24" {
-		t.Fatalf("remote_ts %v", rts)
+	if rts := ch.List("remote_ts"); len(rts) != 1 || rts[0] != "100.96.0.3/32" {
+		t.Fatalf("mesh remote_ts %v", rts)
+	}
+	rt := c.Sub("children").Sub("routes-to")
+	if l, r := rt.List("local_ts"), rt.List("remote_ts"); len(l) != 1 || l[0] != "100.96.0.2/32" || len(r) != 1 || r[0] != "10.20.0.0/24" {
+		t.Fatalf("routes-to %v -> %v", l, r)
 	}
 	if got := conns["pqmesh-control"].List("remote_addrs"); got[0] != "%any" {
 		t.Fatalf("endpoint-less peer should be responder-only, got %v", got)
@@ -201,5 +205,34 @@ func TestNoTrap(t *testing.T) {
 		if Conn(m, b, o).Sub("children").Sub(c).Str("start_action") == "trap" {
 			t.Fatalf("%s has a trap", c)
 		}
+	}
+}
+
+// Subnet routes get their own CHILD_SAs, so a rule that grants a network
+// behind a router never also grants the router itself (NoDevice), and the
+// router side only offers the part of its routes the peer may reach.
+func TestRouteChildren(t *testing.T) {
+	m := testMap()
+	b := m.Peers[0] // routes 10.20.0.0/24 for us
+	b.NoDevice = true
+	got := ChildSpecs(m, b)
+	if len(got) != 1 || got[0].Name != "routes-to" || strings.Join(got[0].Local, " ") != "100.96.0.2/32" ||
+		strings.Join(got[0].Remote, " ") != "10.20.0.0/24" {
+		t.Fatalf("client side: %+v", got)
+	}
+	// We are the router: the peer may reach 10.30.0.0/25 of our routes only.
+	m.Self.Routes = []netip.Prefix{netip.MustParsePrefix("10.30.0.0/24")}
+	c := m.Peers[1]
+	c.Reach = []netip.Prefix{netip.MustParsePrefix("10.30.0.0/25")}
+	got = ChildSpecs(m, c)
+	if len(got) != 2 || got[0].Name != "mesh" || got[1].Name != "routes-from" ||
+		strings.Join(got[1].Local, " ") != "10.30.0.0/25" || strings.Join(got[1].Remote, " ") != "100.96.0.1/32" {
+		t.Fatalf("router side: %+v", got)
+	}
+	if n := ChildNames(m, b); len(n) != 1 || FirstChild(m, b) != "routes-to" {
+		t.Fatalf("names %v first %s", n, FirstChild(m, b))
+	}
+	if Conn(m, b, Options{}).Sub("children").Sub("mesh") != nil {
+		t.Fatal("NoDevice peer must not get a mesh child")
 	}
 }

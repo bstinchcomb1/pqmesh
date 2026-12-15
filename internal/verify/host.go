@@ -5,6 +5,7 @@ package verify
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,29 +223,28 @@ func CheckFailClosed(r *Report, overlay string) {
 	r.add(L, "overlay-fail-closed", Fail, "no unreachable route for %s in the main table: traffic to an overlay address without a tunnel would leak via the default route", overlay)
 }
 
-// On Windows the overlay range is routed to pqmesh's loopback adapter, which
-// delivers nothing: traffic to an overlay address with no tunnel is dropped
-// there instead of following the default route.
+// On Windows the overlay range must be routed to pqmesh's loopback adapter
+// via a next hop whose ARP entry is permanent: the adapter delivers nothing,
+// so traffic to an overlay address with no tunnel is dropped there. Windows
+// routes around a next hop whose ARP entry is "Unreachable", so an on-link
+// route alone would let such traffic follow the default route in the clear.
 func checkFailClosedWindows(r *Report, overlay string) {
 	const L = "host/network"
-	if !regexp.MustCompile(`^[0-9a-fA-F.:/]+$`).MatchString(overlay) {
+	if _, err := netip.ParsePrefix(overlay); err != nil {
 		r.add(L, "overlay-fail-closed", Fail, "bad overlay prefix %q", overlay)
 		return
 	}
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		fmt.Sprintf(`Get-NetRoute -DestinationPrefix '%s' -ErrorAction SilentlyContinue | ForEach-Object { $_.InterfaceAlias }`, overlay)).Output()
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(
+		`$r = Get-NetRoute -DestinationPrefix '%s' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+if ($r) { $n = Get-NetNeighbor -InterfaceIndex $r.ifIndex -IPAddress $r.NextHop -ErrorAction SilentlyContinue; "$($r.InterfaceAlias) $($r.NextHop) $($n.State)" }`, overlay)).Output()
 	if err != nil {
 		r.add(L, "overlay-fail-closed", Info, "cannot read routes: %v", err)
 		return
 	}
-	aliases := strings.Fields(string(out))
-	only := len(aliases) > 0
-	for _, a := range aliases {
-		only = only && a == "pqmesh" // (the route can be listed once per store)
-	}
-	if only {
-		r.add(L, "overlay-fail-closed", Pass, "%s is routed only to the pqmesh loopback adapter: overlay traffic without a tunnel is dropped, never sent in the clear", overlay)
+	f := strings.Fields(string(out))
+	if len(f) == 3 && f[0] == "pqmesh" && f[1] != "0.0.0.0" && f[2] == "Permanent" {
+		r.add(L, "overlay-fail-closed", Pass, "%s is routed to the pqmesh adapter via %s (permanent ARP entry): overlay traffic without a tunnel is dropped, never sent in the clear", overlay, f[1])
 		return
 	}
-	r.add(L, "overlay-fail-closed", Fail, "%s routes via %v, want only the pqmesh adapter: traffic to an overlay address without a tunnel could leak", overlay, aliases)
+	r.add(L, "overlay-fail-closed", Fail, "best route for %s is %q, want the pqmesh adapter via a gateway with a permanent ARP entry: overlay traffic without a tunnel could leave in the clear", overlay, strings.TrimSpace(string(out)))
 }

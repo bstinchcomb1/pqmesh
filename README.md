@@ -45,8 +45,17 @@ command: `pqverify`.
 
 ## Features
 
-* **Mesh**: a stable overlay address per node, on-demand SAs, tag-based ACLs, subnet
-  routes, MOBIKE roaming (it survives WAN failover), and endpoint reporting.
+* **Mesh**: a stable overlay address per node, on-demand SAs, tag-based ACLs, MOBIKE
+  roaming (it survives WAN failover), and endpoint reporting.
+* **Join tokens**: `pqmesh-control authkey --create` prints a token; `pqmeshd join
+  <token> --name web-1` enrols a device. The token's one-time ML-DSA-87 key signs the
+  request, so even enrolment is post-quantum authenticated, and the device checks the CA
+  it receives against the token.
+* **Internal networks, no proxy**: a node becomes a **subnet router** for the LAN behind
+  it (`device --route 10.20.0.0/24`), rules grant networks (`acl --dst 10.20.0.0/24`),
+  and **split DNS** sends internal domains to internal DNS servers. Browsers reach
+  `https://app.corp.example.com` with the app's own certificate
+  ([ROUTES.md](docs/ROUTES.md)).
 * **Fail-safe**: overlay traffic without a tunnel is dropped and never sent in the
   clear. Plaintext packets that spoof an overlay source are dropped. The agent
   self-heals within 2 s after firewall reloads or charon restarts.
@@ -78,30 +87,33 @@ command: `pqverify`.
   The Opengear simulator tests this on an emulated 5G link.
 * **Runs on** Linux (amd64, arm64, armv7) via tarball + systemd, or as a Docker image
   (amd64, arm64, arm/v7). That includes **Opengear OM1200/OM2200/CM8100** console
-  servers, even when the appliance's own IPsec holds UDP 500/4500. Windows is
-  [experimental](docs/WINDOWS.md); macOS is [planned](docs/PLATFORMS.md).
+  servers, even when the appliance's own IPsec holds UDP 500/4500. Windows 10/11 is
+  [experimental](docs/WINDOWS.md) (tested on Windows 10 22H2); macOS is
+  [planned](docs/PLATFORMS.md).
 * **Supply chain**: the Go code has zero third-party modules. OpenSSL and strongSwan
   are pinned by commit, can be built offline, and carry a small upstreamable patch
   queue. Releases ship SHA-384 checksums, SBOMs and provenance.
 
 ## Quick start
 
-```bash
-# Linux, from a release (see docs/INSTALL.md for verification and all options)
-curl -LO https://github.com/bstinchcomb1/pqmesh/releases/latest/download/pqmesh-v0.1.0-linux-amd64.tar.gz
-tar xzf pqmesh-*-linux-amd64.tar.gz && cd pqmesh-*-linux-amd64 && sudo ./install.sh --control
-sudo pqmesh-control init --state /var/lib/pqmesh-control --name control --endpoint <public IP>
-sudo cp /var/lib/pqmesh-control/self/{node.key,netmap.json} /etc/pqmesh/ && sudo systemctl start pqmeshd pqmesh-control
-pqverify
+**[docs/QUICKSTART.md](docs/QUICKSTART.md)** sets up a control node, joins Linux, Docker
+and Windows devices with join tokens, and opens an internal network, in about fifteen
+minutes. In short:
 
-# or Docker
+```bash
+# control node (a host your devices can reach; open UDP 500/4500 and TCP 7444)
+docker run -d --name pqmesh-control --network host --cap-add NET_ADMIN --device /dev/net/tun \
+    -v pqmesh-control:/var/lib/pqmesh-control -e PQMESH_CONTROL_ENDPOINT=<its address> \
+    ghcr.io/bstinchcomb1/pqmesh:0.1.0-preview.1 control
+docker exec pqmesh-control pqmesh-control authkey --create --expires 1h   # prints a token
+
+# any Linux host or appliance
 docker run -d --name pqmesh --network host --cap-add NET_ADMIN --device /dev/net/tun \
-    -v pqmesh:/var/lib/pqmesh ghcr.io/bstinchcomb1/pqmesh:0.1
+    -v pqmesh:/var/lib/pqmesh -e PQMESH_NAME=web-1 -e PQMESH_JOIN_TOKEN='<token>' \
+    ghcr.io/bstinchcomb1/pqmesh:0.1.0-preview.1
 ```
 
-To enrol a node, run `pqmeshd keygen` on it. The admin signs it with
-`pqmesh-control sign`, and you install the bundle on the node. See
-[docs/INSTALL.md](docs/INSTALL.md).
+Tarball and systemd installs, and enrolment without tokens: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Try it without any machines (Linux, root)
 
@@ -137,7 +149,10 @@ There are two data planes ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 
 | | |
 |---|---|
+| [QUICKSTART.md](docs/QUICKSTART.md) | Control node, join tokens, Linux/Docker/Windows devices, access, internal networks |
 | [INSTALL.md](docs/INSTALL.md) | Tarball, Docker and source installs; enrolment |
+| [ROUTES.md](docs/ROUTES.md) | Subnet routers and split DNS: internal web apps with their own certificates |
+| [WINDOWS.md](docs/WINDOWS.md) | The experimental Windows client |
 | [OPERATIONS.md](docs/OPERATIONS.md) | Users, groups, ACLs, scripting, web UI, removing nodes, CA key, monitoring, upgrades, troubleshooting |
 | [SSO.md](docs/SSO.md) | SAML 2.0 (Shibboleth) and OpenID Connect sign-in for administrators |
 | [VALIDATION.md](docs/VALIDATION.md) | Running every check, including the multi-hour soak |

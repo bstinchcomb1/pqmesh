@@ -38,6 +38,10 @@
 #                        that charon and the agent are alive
 #   PQMESH_ROUTING_TABLE routing table for peer routes (default 220; 0 = main
 #                        table, for kernels/emulators without FIB rule support)
+#   PQMESH_JOIN_TOKEN    node: enrol on first start with a join token
+#                        (pqmesh-control authkey --create), instead of the
+#                        CSR/bundle exchange; needs PQMESH_NAME
+#   PQMESH_JOIN_LISTEN   control: join listener address (default :7444; off)
 #   PQMESH_CONTROL_PORT  TCP port of the control API on the control node's
 #                        overlay address (default 8080). Control: where it
 #                        listens (recorded in every netmap, so devices follow);
@@ -122,6 +126,11 @@ agent_args() {
 }
 
 need_enrolment() {
+  if [ ! -f "$DATA/netmap.json" ] && [ -n "${PQMESH_JOIN_TOKEN:-}" ]; then
+    fips_install
+    pqmeshd join --dir "$DATA" --name "${PQMESH_NAME:?set PQMESH_NAME}" || { log "join failed"; exit 3; }
+    return 0
+  fi
   if [ ! -f "$DATA/node.key" ]; then
     fips_install
     pqmeshd keygen --dir "$DATA" --name "${PQMESH_NAME:?set PQMESH_NAME}"

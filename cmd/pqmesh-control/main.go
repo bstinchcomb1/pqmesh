@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bstinchcomb1/pqmesh/internal/control"
+	"github.com/bstinchcomb1/pqmesh/internal/join"
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 	"github.com/bstinchcomb1/pqmesh/internal/version"
 )
@@ -30,6 +31,7 @@ Usage: pqmesh-control <command> [flags]      pqmesh-control help <command>
 
 Set up and enrol
   init       create the ML-DSA-87 root CA and the control node
+  authkey    join tokens: devices enrol themselves (pqmeshd join <token>)
   sign       enrol a device from its CSR (pqmeshd keygen)
   renew      re-issue device certificates (serve does this 30 days ahead)
   remove     remove a device and revoke its certificates; peers drop it within seconds
@@ -43,8 +45,10 @@ Set up and enrol
 Users, groups and access (deny by default)
   user       create, update, list and remove users; change a user's groups
   group      create, list and remove groups; add and remove members
-  device     set a device's owner and device groups (tags)
-  acl        add, list and remove access rules (whole pairs, or services: --port tcp/22)
+  device     set a device's owner, device groups (tags) and routed networks
+  acl        add, list and remove access rules (whole pairs, services: --port tcp/22,
+             or networks behind a subnet router: --dst 10.1.0.0/24)
+  dns        split DNS: internal domains answered by their own servers
   access     show what each device can reach
   import     apply a JSON directory (groups, users, devices, rules) atomically
   export     print the directory as JSON
@@ -161,6 +165,22 @@ func init() {
 Example:
   pqmesh-control init --name control --endpoint 203.0.113.10 --org acme`,
 			run: cmdInit},
+		{name: "authkey", args: "--create [--tag tag:t]... [--owner USER] [--reusable] [--expires 24h] [--description TEXT] [--endpoint HOST:PORT] | --list [--json] | --revoke ID",
+			summary: "Join tokens: a device runs 'pqmeshd join <token> --name NAME' and is enrolled.",
+			help: `--create prints a token (once; it is not stored). A device that presents it is
+enrolled with the given device groups and owner. Single-use unless --reusable;
+valid for --expires (default 24h). The token holds the control node's join
+address (its first endpoint, TCP 7444; or --endpoint), the CA's fingerprint and a
+one-time ML-DSA-87 key that signs the device's request: the control node keeps
+only the public half, and the device checks the CA it receives against the
+fingerprint. 'serve' answers joins on --join-listen (default :7444).
+
+Examples:
+  pqmesh-control authkey --create --tag tag:opengear --expires 1h
+  pqmesh-control authkey --create --owner alice --reusable --expires 168h --description "alice's laptops"
+  pqmesh-control authkey --list
+  pqmesh-control authkey --revoke 3f2a9c1e0b7d4a55`,
+			run: cmdAuthKey},
 		{name: "sign", args: "--csr FILE --name DEVICE [--endpoint IP[:port]]... [--tag tag:t]... [--owner USER] [--ike-port N]",
 			summary: "Enrol a device: check its CSR is ML-DSA-87, assign an overlay address, issue its certificate.",
 			help: `Writes DIR/issued/DEVICE.netmap.json, the bundle to install on the device as
@@ -222,6 +242,18 @@ Examples:
 			summary: "Remove a device. Peers terminate and unload its tunnels within seconds.",
 			run:     cmdRemove},
 		{name: "devices", args: "[--json]", summary: "List enrolled devices.", run: cmdDevices},
+		{name: "dns", args: "--domain DOMAIN --server IP... | --domain DOMAIN --remove | --list [--json]",
+			summary: "Split DNS: send queries for an internal domain to its own DNS servers.",
+			help: `Mesh devices resolve names in DOMAIN (and below) with these servers, through
+the tunnel, so internal names give internal addresses (behind a subnet router)
+and the services' own certificates match. Other names use the normal resolver.
+A device only gets a domain whose servers it can reach (a rule allows the
+network or device they are on). Windows: NRPT rules; Linux with
+systemd-resolved: per-link DNS.
+
+Example:
+  pqmesh-control dns --domain corp.example.com --server 10.1.0.53 --server 10.1.0.54`,
+			run: cmdDNS},
 		{name: "netmap", args: "--node DEVICE", summary: "Print the netmap DEVICE receives (JSON).", run: cmdNetmap},
 		{name: "user", args: "--list [--json] | --name USER [--email E] [--group group:g]... | --name USER --add-group g | --remove-group g | --remove | --show",
 			summary: "Manage users. A user owns devices; their groups decide what those devices can reach.",
@@ -241,9 +273,20 @@ Examples:
   pqmesh-control group --name group:netops --remove-user bob
   pqmesh-control group --name tag:opengear --description "console servers"`,
 			run: cmdGroup},
-		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t]",
-			summary: "Set a device's owner and device groups. With no changes, show the device.",
-			run:     cmdDevice},
+		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t] [--route NET|-]... [--add-route NET] [--remove-route NET]",
+			summary: "Set a device's owner, device groups and routed networks. With no changes, show the device.",
+			help: `--route makes the device a subnet router: mesh devices that a rule allows can
+reach the networks behind it (e.g. the LAN behind a site's appliance) as if they
+were there, with the real host names and certificates, no proxy and no port
+forwarding. A route is granted only by a rule whose --dst names the network:
+
+  pqmesh-control device --name og-site42 --route 10.42.0.0/24
+  pqmesh-control acl --src group:netops --dst 10.42.0.0/24
+  pqmesh-control dns --domain site42.example.com --server 10.42.0.53
+
+The router forwards and masquerades the traffic (Linux and the Docker image;
+see docs/ROUTES.md).`,
+			run: cmdDevice},
 		{name: "acl", args: "--src SEL... --dst SEL... [--port SVC...] [--rule-name TEXT] | --list [--json] | --remove-rule N | --clear",
 			summary: "Manage access rules. Access is deny-by-default: devices reach only the control node until a rule allows a pair.",
 			help: `Selectors: * (everything), a device name, tag:<t> (device group), user:<u> (devices
@@ -562,18 +605,26 @@ func cmdDevices(c *cli) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tOVERLAY\tOWNER\tENDPOINTS\tIKE PORT\tTAGS")
+	fmt.Fprintln(tw, "NAME\tOVERLAY\tOWNER\tENDPOINTS\tIKE PORT\tTAGS\tROUTES")
 	for _, n := range s.SortedNames() {
 		x := s.Nodes[n]
 		p := "-"
 		if x.IKEPort != 0 {
 			p = fmt.Sprint(x.IKEPort)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", x.Name, x.OverlayIP, dash(s.Owners[n]), dash(strings.Join(x.Endpoints, ",")), p, strings.Join(x.Tags, ","))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", x.Name, x.OverlayIP, dash(s.Owners[n]), dash(strings.Join(x.Endpoints, ",")), p, strings.Join(x.Tags, ","), dash(joinPrefixes(x.Routes)))
 	}
 	tw.Flush()
 	fmt.Printf("netmap version %d, %d users, %d access rules, %d revoked certificates (CRL %d)\n", s.Version, len(s.Users), len(s.ACLs), len(s.Revoked), s.CRLNumber)
 	return nil
+}
+
+func joinPrefixes(ps []netip.Prefix) string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.String())
+	}
+	return strings.Join(out, ", ")
 }
 
 func dash(s string) string {
@@ -775,11 +826,63 @@ func cmdDevice(c *cli) error {
 	c.fs.Var(&tags, "tag", "set the device groups, tag:<name> (repeatable; replaces)")
 	c.fs.Var(&add, "add-tag", "add a device group (repeatable)")
 	c.fs.Var(&rm, "remove-tag", "remove a device group (repeatable)")
+	var routes, addRoute, rmRoute multi
+	c.fs.Var(&routes, "route", "set the networks this device routes to, e.g. 10.1.0.0/24 (repeatable; replaces; - for none)")
+	c.fs.Var(&addRoute, "add-route", "add a routed network (repeatable)")
+	c.fs.Var(&rmRoute, "remove-route", "remove a routed network (repeatable)")
 	c.parse(args())
 	s := c.open()
 	n := s.Nodes[*name]
 	if n == nil {
 		return fmt.Errorf("no device %q", *name)
+	}
+	if len(routes)+len(addRoute)+len(rmRoute) > 0 {
+		rs := append([]netip.Prefix{}, n.Routes...)
+		if len(routes) > 0 {
+			rs = nil
+			for _, r := range routes {
+				if r == "-" {
+					continue
+				}
+				p, err := netip.ParsePrefix(r)
+				if err != nil {
+					return fmt.Errorf("--route %q: %v", r, err)
+				}
+				rs = append(rs, p)
+			}
+		}
+		for _, r := range addRoute {
+			p, err := netip.ParsePrefix(r)
+			if err != nil {
+				return fmt.Errorf("--add-route %q: %v", r, err)
+			}
+			rs = append(rs, p)
+		}
+		for _, r := range rmRoute {
+			p, err := netip.ParsePrefix(r)
+			if err != nil {
+				return fmt.Errorf("--remove-route %q: %v", r, err)
+			}
+			var keep []netip.Prefix
+			for _, x := range rs {
+				if x != p {
+					keep = append(keep, x)
+				}
+			}
+			rs = keep
+		}
+		if err := s.SetRoutes(*name, rs); err != nil {
+			return err
+		}
+		s.Audit("cli", "set-routes", map[string]any{"device": *name, "routes": s.Nodes[*name].Routes})
+		fmt.Printf("%s routes: %s\n", *name, dash(joinPrefixes(s.Nodes[*name].Routes)))
+		if len(s.Nodes[*name].Routes) > 0 {
+			fmt.Println("grant access with a rule whose --dst names the network, e.g. pqmesh-control acl --src group:staff --dst " + s.Nodes[*name].Routes[0].String())
+		}
+		if *owner == "" && len(tags) == 0 && len(add) == 0 && len(rm) == 0 {
+			return nil
+		}
+		n = s.Nodes[*name]
 	}
 	if *owner == "" && len(tags) == 0 && len(add) == 0 && len(rm) == 0 {
 		var reach []string
@@ -788,12 +891,20 @@ func cmdDevice(c *cli) error {
 				reach = append(reach, b)
 			}
 		}
+		var nets []string
+		for _, b := range s.SortedNames() {
+			for _, r := range s.RoutesFor(n, s.Nodes[b]) {
+				nets = append(nets, r.String()+" via "+b)
+			}
+		}
 		if *c.json {
-			printJSON(map[string]any{"name": n.Name, "overlay": n.OverlayIP, "owner": s.Owners[n.Name], "tags": n.Tags, "endpoints": n.Endpoints, "reaches": reach})
+			printJSON(map[string]any{"name": n.Name, "overlay": n.OverlayIP, "owner": s.Owners[n.Name], "tags": n.Tags, "endpoints": n.Endpoints,
+				"routes": n.Routes, "reaches": reach, "reaches_networks": nets})
 			return nil
 		}
-		fmt.Printf("device:   %s\noverlay:  %s\nowner:    %s\ngroups:   %s\nendpoint: %s\nreaches:  %s\n", n.Name, n.OverlayIP,
-			dash(s.Owners[n.Name]), dash(strings.Join(n.Tags, ", ")), dash(strings.Join(n.Endpoints, ", ")), dash(strings.Join(reach, " ")))
+		fmt.Printf("device:   %s\noverlay:  %s\nowner:    %s\ngroups:   %s\nendpoint: %s\nroutes:   %s\nreaches:  %s\nnetworks: %s\n", n.Name, n.OverlayIP,
+			dash(s.Owners[n.Name]), dash(strings.Join(n.Tags, ", ")), dash(strings.Join(n.Endpoints, ", ")), dash(joinPrefixes(n.Routes)),
+			dash(strings.Join(reach, " ")), dash(strings.Join(nets, ", ")))
 		return nil
 	}
 	o, t := s.Owners[*name], append([]string{}, n.Tags...)
@@ -1035,6 +1146,7 @@ func cmdServe(c *cli) error {
 	port := c.fs.Int("port", 0, "API port on the control overlay address (default: the one in the state, 8080 unless set by init --control-port or an earlier --port)")
 	renewBefore := c.fs.Duration("renew-before", 30*24*time.Hour, "renew device certificates this long before they expire (0 = never)")
 	adminListen := c.fs.String("admin-listen", "127.0.0.1:8081", "admin web UI for local users (loopback only; empty = off)")
+	joinListen := c.fs.String("join-listen", envOr("PQMESH_JOIN_LISTEN", fmt.Sprintf(":%d", join.DefaultPort)), "join listener on the underlay, for devices enrolling with a join token (env PQMESH_JOIN_LISTEN; off = none)")
 	webUI := c.fs.Bool("web-ui", envBool("PQMESH_WEB_UI", true), "serve the admin web UI and its API (env PQMESH_WEB_UI=off disables)")
 	c.parse(args())
 	s := c.open()
@@ -1055,6 +1167,9 @@ func cmdServe(c *cli) error {
 	}
 	srv := &control.Server{Dir: *c.state, Tool: c.tool, NoAdmin: !*webUI}
 	go maintenanceLoop(*c.state, c.tool, *renewBefore)
+	if *joinListen != "" && *joinListen != "off" {
+		go func() { log.Printf("join listener: %v", srv.ListenJoin(*joinListen)) }()
+	}
 	if *webUI && *adminListen != "" {
 		go func() { log.Printf("admin listener: %v", srv.ListenAdmin(*adminListen)) }()
 	} else if !*webUI {
@@ -1131,4 +1246,148 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.WriteFile(path, append(b, '\n'), 0o600)
+}
+
+func cmdDNS(c *cli) error {
+	domain := c.fs.String("domain", "", "internal DNS domain, e.g. corp.example.com")
+	remove := c.fs.Bool("remove", false, "stop sending the domain to its servers")
+	list := c.fs.Bool("list", false, "list the split-DNS domains")
+	c.json = c.fs.Bool("json", false, "JSON output (--list)")
+	var servers multi
+	c.fs.Var(&servers, "server", "DNS server address (repeatable)")
+	c.parse(args())
+	s := c.open()
+	if *list || (*domain == "" && len(servers) == 0) {
+		if *c.json {
+			printJSON(s.DNS)
+			return nil
+		}
+		if len(s.DNS) == 0 {
+			fmt.Println("no split-DNS domains")
+		}
+		for _, d := range s.DNS {
+			var a []string
+			for _, x := range d.Servers {
+				a = append(a, x.String())
+			}
+			fmt.Printf("%s -> %s\n", d.Domain, strings.Join(a, ", "))
+		}
+		return nil
+	}
+	if *domain == "" {
+		return usagef("dns: --domain is required")
+	}
+	var addrs []netip.Addr
+	for _, x := range servers {
+		a, err := netip.ParseAddr(x)
+		if err != nil {
+			return fmt.Errorf("--server %q: %v", x, err)
+		}
+		addrs = append(addrs, a)
+	}
+	switch {
+	case *remove && len(addrs) > 0:
+		return usagef("dns: --remove takes no --server")
+	case !*remove && len(addrs) == 0:
+		return usagef("dns: give --server (or --remove)")
+	}
+	if err := s.SetDNS(*domain, addrs); err != nil {
+		return err
+	}
+	s.Audit("cli", "dns", map[string]any{"domain": *domain, "servers": servers, "remove": *remove})
+	if *remove {
+		fmt.Printf("%s: removed\n", *domain)
+	} else {
+		fmt.Printf("%s -> %s (devices that may reach the servers get it with their next netmap)\n", *domain, strings.Join(servers, ", "))
+	}
+	return nil
+}
+
+func envOr(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok {
+		return v
+	}
+	return def
+}
+
+func cmdAuthKey(c *cli) error {
+	create := c.fs.Bool("create", false, "create a join key and print its token")
+	_ = c.fs.Bool("list", false, "list join keys (the default)")
+	revoke := c.fs.String("revoke", "", "revoke a join key by ID")
+	owner := c.fs.String("owner", "", "user the enrolled devices belong to")
+	reusable := c.fs.Bool("reusable", false, "enrol any number of devices until it expires")
+	expires := c.fs.Duration("expires", 24*time.Hour, "how long the token is valid")
+	desc := c.fs.String("description", "", "note shown in --list")
+	endpoint := c.fs.String("endpoint", "", "the join listener as devices reach it, HOST:PORT (default: the control node's first endpoint, port 7444)")
+	c.json = c.fs.Bool("json", false, "JSON output (--list)")
+	var tags multi
+	c.fs.Var(&tags, "tag", "device group for the enrolled devices, tag:<name> (repeatable)")
+	c.parse(args())
+	s := c.open()
+	switch {
+	case *create:
+		tok, k, err := s.CreateAuthKey(control.AuthKeyOptions{Description: *desc, Tags: tags, Owner: *owner,
+			Reusable: *reusable, TTL: *expires, Endpoint: *endpoint})
+		if err != nil {
+			return err
+		}
+		s.Audit("cli", "authkey-create", map[string]any{"id": k.ID, "tags": k.Tags, "owner": k.Owner, "reusable": k.Reusable, "expires": k.Expires})
+		use := "once"
+		if k.Reusable {
+			use = "any number of times"
+		}
+		fmt.Fprintf(os.Stderr, "join key %s: enrols %s until %s; devices join %s\n", k.ID, use, k.Expires.Format(time.RFC3339), tok.Endpoint)
+		fmt.Fprintln(os.Stderr, "on the device: pqmeshd join <token> --name <device-name>   (keep the token secret; it is not stored)")
+		fmt.Println(tok.String())
+		return nil
+	case *revoke != "":
+		if err := s.RevokeAuthKey(*revoke); err != nil {
+			return err
+		}
+		s.Audit("cli", "authkey-revoke", map[string]any{"id": *revoke})
+		fmt.Printf("join key %s revoked\n", *revoke)
+		return nil
+	default: // --list
+		if *c.json {
+			type row struct {
+				ID          string    `json:"id"`
+				Description string    `json:"description,omitempty"`
+				Tags        []string  `json:"tags,omitempty"`
+				Owner       string    `json:"owner,omitempty"`
+				Reusable    bool      `json:"reusable"`
+				Uses        int       `json:"uses"`
+				Created     time.Time `json:"created"`
+				Expires     time.Time `json:"expires"`
+				State       string    `json:"state"`
+			}
+			var out []row
+			for _, k := range s.AuthKeys {
+				st := "usable"
+				if err := k.Usable(time.Now()); err != nil {
+					st = err.Error()
+				}
+				out = append(out, row{k.ID, k.Description, k.Tags, k.Owner, k.Reusable, k.Uses, k.Created, k.Expires, st})
+			}
+			printJSON(out)
+			return nil
+		}
+		if len(s.AuthKeys) == 0 {
+			fmt.Println("no join keys (create one with --create)")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tSTATE\tUSES\tEXPIRES\tTAGS\tOWNER\tDESCRIPTION")
+		for _, k := range s.AuthKeys {
+			st := "usable"
+			if err := k.Usable(time.Now()); err != nil {
+				st = err.Error()
+			}
+			if k.Reusable && st == "usable" {
+				st = "usable (reusable)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", k.ID, st, k.Uses, k.Expires.Format("2006-01-02 15:04"), dash(strings.Join(k.Tags, ",")), dash(k.Owner), dash(k.Description))
+		}
+		tw.Flush()
+	}
+	return nil
 }

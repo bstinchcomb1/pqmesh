@@ -108,7 +108,14 @@ pqmesh is "exclusive use" from day one. It has no non-CNSA proposal to prefer *o
    route the token endpoint through a FIPS-validated TLS proxy if your assessor requires
    it, or use SAML, which has no back-channel. Browser traffic to the admin UI runs inside
    the CNSA 2.0 tunnels. SSO only gates the admin UI; device authentication is unchanged.
-12. **Windows (experimental).** IKE (ML-KEM-1024 key exchange, ML-DSA-87 authentication,
+12. **Enrolment with join tokens** (optional): the device's request is signed with the
+   token's one-time ML-DSA-87 key and verified, the issued certificate is checked against
+   the CA, all in the FIPS provider. The CA fingerprint in the token and the join key's
+   ID are SHA-384 values compared as data. The request and answer travel unencrypted
+   on the underlay: they carry a CSR, certificates, the CRL and the control node's
+   overlay address, no secrets; the rest of the netmap arrives through the tunnel.
+   A token holds a private key: handle it like a password (single-use, short expiry).
+13. **Windows (experimental).** IKE (ML-KEM-1024 key exchange, ML-DSA-87 authentication,
    the IKE SA's AES-256-GCM) runs in charon-svc with the OpenSSL FIPS provider (#5586,
    cross-built with MinGW; Windows is not among its tested operational environments).
    ESP is computed by the Windows IPsec driver with Windows' kernel crypto (CNG), as in

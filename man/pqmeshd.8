@@ -43,6 +43,21 @@ It also repairs what drifts: connections unloaded by hand, a restarted
 charon, the anti\-spoofing rule and the fail\-closed overlay route.
 .SH COMMANDS
 .TP
+.B join \fITOKEN\fB \-\-name \fINODE\fR [\fB\-\-dir \fIDIR\fR] [\fB\-\-token\-file \fIF\fR] [\fB\-\-force\fR]
+Enrol with a join token from
+.BR "pqmesh-control authkey \-\-create" :
+create the node key if there is none, send a certificate request signed with
+the token's one\-time ML\-DSA\-87 key to the control node's join address (TCP,
+direct, no proxy), and write
+.IR DIR/netmap.json .
+The answer is accepted only if its CA matches the fingerprint in the token and
+the issued certificate verifies against it and carries this node's key.
+The token may also come from
+.B \-\-token\-file
+or the environment variable
+.BR PQMESH_JOIN_TOKEN ,
+which keeps it off the command line.
+.TP
 .B keygen \-\-dir \fIDIR\fB \-\-name \fINODE
 Create an ML\-DSA\-87 key in the FIPS provider
 .RI ( DIR/node.key ,
@@ -134,6 +149,10 @@ Do not assign the overlay address locally.
 .B \-\-log\-json
 Log as JSON lines.
 .SH ENVIRONMENT
+.TP
+.B PQMESH_JOIN_TOKEN
+The join token for
+.BR join .
 .TP
 .B PQMESH_OPENSSL
 OpenSSL FIPS install prefix (default

@@ -151,19 +151,8 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 		Set("id", peer.Subject).
 		Set("cacerts", caCerts(m))
 
-	rts := []string{hostPrefix(peer.OverlayIP)}
-	for _, r := range peer.Routes {
-		rts = append(rts, r.String())
-	}
-	lts := []string{hostPrefix(m.Self.OverlayIP)}
-	for _, r := range m.Self.Routes {
-		lts = append(lts, r.String())
-	}
-
 	child := vici.NewMessage().
 		Set("mode", "tunnel").
-		Set("local_ts", lts).
-		Set("remote_ts", rts).
 		Set("esp_proposals", cnsa2.ESPProposals).
 		Set("rekey_time", o.ChildRekeyTime).
 		// Rekey long before the 32-bit ESP sequence number can wrap: at
@@ -199,19 +188,13 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 		child.Set("if_id_in", id).Set("if_id_out", id)
 	}
 	children := vici.NewMessage()
-	if peer.Ports == nil {
-		children.Set("mesh", child)
-	} else {
-		// Only some services: one CHILD_SA per direction and protocol whose
-		// traffic selectors carry the ports, so each IPsec stack enforces
-		// them on both ends (libipsec and the kernel check inbound packets
-		// against the SA's selectors). A drop policy for the rest of the
-		// pair keeps anything else from leaving in the clear in kernel mode;
-		// the port-specific policies are more specific and win.
-		for _, c := range PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports) {
-			cc := child.Clone().Set("local_ts", c.Local).Set("remote_ts", c.Remote)
-			children.Set(c.Name, cc)
-		}
+	for _, c := range ChildSpecs(m, peer) {
+		children.Set(c.Name, child.Clone().Set("local_ts", c.Local).Set("remote_ts", c.Remote))
+	}
+	if !peer.NoDevice && peer.Ports != nil {
+		// A drop policy for the rest of the pair keeps anything but the
+		// allowed services from leaving in the clear in kernel mode; the
+		// port-specific policies are more specific and win.
 		if !o.NoTrap {
 			children.Set("deny", vici.NewMessage().
 				Set("mode", "drop").
@@ -262,26 +245,60 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 }
 
 // FirstChild names the CHILD_SA to initiate to bring a peer's tunnel up.
+// ChildSpecs lists the CHILD_SAs of the connection to peer, each with its
+// own traffic selectors so that no pair of selectors grants more than the
+// rules do (a CHILD_SA allows every local x remote combination):
+//
+//   - "mesh", or one child per service when the rules name ports: this
+//     node's overlay address <-> the peer's (unless NoDevice);
+//   - "routes-to": this node's overlay address -> the peer's routes that it
+//     may reach (the peer is a subnet router);
+//   - "routes-from": this node's own routes that the peer may reach -> the
+//     peer's overlay address (this node is the subnet router).
+func ChildSpecs(m *netmap.NetMap, peer netmap.Node) []PortChild {
+	self, other := hostPrefix(m.Self.OverlayIP), hostPrefix(peer.OverlayIP)
+	var out []PortChild
+	if !peer.NoDevice {
+		if peer.Ports == nil {
+			out = append(out, PortChild{Name: "mesh", Local: []string{self}, Remote: []string{other}})
+		} else {
+			// Only some services: one CHILD_SA per direction and protocol
+			// whose selectors carry the ports, so each IPsec stack enforces
+			// them on both ends.
+			out = append(out, PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports)...)
+		}
+	}
+	if len(peer.Routes) > 0 {
+		out = append(out, PortChild{Name: "routes-to", Local: []string{self}, Remote: prefixStrings(peer.Routes)})
+	}
+	if len(peer.Reach) > 0 {
+		out = append(out, PortChild{Name: "routes-from", Local: prefixStrings(peer.Reach), Remote: []string{other}})
+	}
+	return out
+}
+
+func prefixStrings(ps []netip.Prefix) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.String()
+	}
+	return out
+}
+
 // ChildNames lists the connection's CHILD_SAs that carry traffic (not the
 // deny shunt), FirstChild first.
 func ChildNames(m *netmap.NetMap, peer netmap.Node) []string {
-	if peer.Ports != nil {
-		if c := PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports); len(c) > 0 {
-			names := make([]string, len(c))
-			for i := range c {
-				names[i] = c[i].Name
-			}
-			return names
-		}
+	var names []string
+	for _, c := range ChildSpecs(m, peer) {
+		names = append(names, c.Name)
 	}
-	return []string{"mesh"}
+	return names
 }
 
+// FirstChild is the child the agent initiates to bring a kept-up tunnel up.
 func FirstChild(m *netmap.NetMap, peer netmap.Node) string {
-	if peer.Ports != nil {
-		if c := PortChildren(m.Self.OverlayIP, peer.OverlayIP, peer.Ports); len(c) > 0 {
-			return c[0].Name
-		}
+	if n := ChildNames(m, peer); len(n) > 0 {
+		return n[0]
 	}
 	return "mesh"
 }
