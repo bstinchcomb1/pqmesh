@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -186,11 +187,13 @@ func (s *Server) netmap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if _, ok := s.caller(st, r); !ok {
+	who, ok := s.caller(st, r)
+	if !ok {
 		http.Error(w, "unknown caller", http.StatusForbidden)
 		return
 	}
 	q := r.URL.Query()
+	s.recordSeen(st, who, q)
 	known, _ := strconv.Atoi(q.Get("known"))
 	if inm := r.Header.Get("If-None-Match"); inm != "" && known == 0 {
 		known, _ = strconv.Atoi(strings.Trim(strings.TrimPrefix(strings.Trim(inm, `"`), "v"), `"`))
@@ -228,12 +231,17 @@ func (s *Server) netmap(w http.ResponseWriter, r *http.Request) {
 	if h := q.Get("cert"); h != "" && h == netmap.PEMHash(m.Self.CertPEM) {
 		m.Self.CertPEM = ""
 	}
-	if m.CRLPEM != "" {
-		m.CRLSHA384 = netmap.PEMHash(m.CRLPEM)
-		if h := q.Get("crl"); h != "" && h == m.CRLSHA384 {
-			m.CRLPEM = ""
+	compact := func(pem, hash *string, param string) {
+		if *pem != "" {
+			*hash = netmap.PEMHash(*pem)
+			if h := q.Get(param); h != "" && h == *hash {
+				*pem = ""
+			}
 		}
 	}
+	compact(&m.CRLPEM, &m.CRLSHA384, "crl")
+	compact(&m.NextCAPEM, &m.NextCASHA384, "next")
+	compact(&m.NextCRLPEM, &m.NextCRLSHA384, "nextcrl")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("ETag", etag(m.Version))
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
@@ -335,4 +343,15 @@ func (s *Server) ListenAndServe(addr string) error {
 	}
 	log.Printf("pqmesh-control: serving on %s (overlay only, long-poll up to %s)", addr, s.maxWait())
 	return srv.Serve(ln)
+}
+
+// recordSeen notes which CA and certificate a device holds (from the
+// fingerprints of its long-poll), for CA rollover progress.
+func (s *Server) recordSeen(st *State, name string, q url.Values) {
+	if q.Get("cert") == "" {
+		return
+	}
+	if err := st.RecordSeen(name, SeenEntry{CA: q.Get("ca"), Next: q.Get("next"), Cert: q.Get("cert"), At: time.Now().UTC()}); err != nil {
+		log.Printf("record %s: %v", name, err)
+	}
 }

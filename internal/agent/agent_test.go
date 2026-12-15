@@ -237,3 +237,43 @@ func TestAccessChangeClosesStaleChildren(t *testing.T) {
 		t.Fatalf("idempotent apply: %v %v", s.Terminated, err)
 	}
 }
+
+// CA rollover from the agent's side: the new CA arrives (and is trusted
+// alongside the pinned one), and later the pinned CA may switch to it, and
+// only to it.
+func TestFetchCARollover(t *testing.T) {
+	m := nm("peer")
+	m.ControlOverlayIP = netip.MustParseAddr("127.0.0.1")
+	var next netmap.NetMap
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(next) }))
+	defer ts.Close()
+	port := ts.Listener.Addr().(*net.TCPAddr).Port
+
+	next = *nm("peer")
+	next.Version, next.NextCAPEM, next.ControlOverlayIP = 2, "NEWCA", m.ControlOverlayIP
+	got, err := Fetch(context.Background(), m, port, time.Second)
+	if err != nil || got.NextCAPEM != "NEWCA" || got.CAPEM != "CA" {
+		t.Fatalf("announce: %+v %v", got, err)
+	}
+	m = got
+	// compact: the agent holds the new CA already
+	next.NextCAPEM, next.NextCASHA384, next.Version = "", netmap.PEMHash("NEWCA"), 3
+	if got, err = Fetch(context.Background(), m, port, time.Second); err != nil || got.NextCAPEM != "NEWCA" {
+		t.Fatalf("compact next CA: %+v %v", got, err)
+	}
+	// finish: switching the pin to anything but the announced CA is refused
+	next.NextCASHA384, next.CAPEM, next.Version = "", "EVILCA", 4
+	if _, err := Fetch(context.Background(), m, port, time.Second); err == nil {
+		t.Fatal("switched to an unannounced CA")
+	}
+	next.CAPEM = "NEWCA"
+	if got, err = Fetch(context.Background(), m, port, time.Second); err != nil || got.CAPEM != "NEWCA" || got.NextCAPEM != "" {
+		t.Fatalf("finish: %+v %v", got, err)
+	}
+	// without an announcement, a CA change is refused as before
+	plain := nm("peer")
+	plain.ControlOverlayIP = m.ControlOverlayIP
+	if _, err := Fetch(context.Background(), plain, port, time.Second); err == nil {
+		t.Fatal("CA change without announcement accepted")
+	}
+}

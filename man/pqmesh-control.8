@@ -82,6 +82,18 @@ unspecified.
 .B revoked \fR[\fB\-\-json\fR]
 List revoked certificates and the number of the current CRL.
 .TP
+.B ca-rollover \fR[\fB\-\-start\fR | \fB\-\-reissue\fR | \fB\-\-finish\fR [\fB\-\-force\fR]]
+Replace the root CA without re-enrolling devices, in three steps: a new CA trusted
+alongside the old one; every certificate re-issued under it; the new CA the only one.
+With no flags, show which devices hold the new CA and their new certificate.
+.TP
+.B ca-key \fR[\fB\-\-encrypt\fR | \fB\-\-decrypt\fR] \fB\-\-pass\-file\fR \fIFILE\fR
+Encrypt the CA key at rest (PKCS#8, AES\-256\-CBC, PBKDF2\-HMAC\-SHA\-512, in the
+FIPS provider), or decrypt it.
+With no flags, show whether it is encrypted.
+Afterwards the commands that sign need
+.BR PQMESH_CA_PASS_FILE .
+.TP
 .B devices \fR[\fB\-\-json\fR]
 List enrolled devices (alias:
 .BR nodes ).
@@ -270,6 +282,10 @@ audit entries as JSON.
 .B PQMESH_OPENSSL
 OpenSSL FIPS install prefix (default
 .IR /opt/pqmesh/openssl ).
+.TP
+.B PQMESH_CA_PASS_FILE
+File whose first line is the CA key's passphrase, when the key is encrypted
+.RB ( ca-key ).
 .TP
 .B PQMESH_WEB_UI
 .B off

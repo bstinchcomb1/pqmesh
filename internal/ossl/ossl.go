@@ -20,16 +20,63 @@ import (
 type Tool struct {
 	Bin  string // e.g. /opt/pqmesh/openssl/bin/openssl
 	Conf string // openssl.cnf that activates only fips+base
+	// CAPassFile holds the passphrase of an encrypted CA key (EncryptKey);
+	// empty when the CA key is not encrypted.
+	CAPassFile string
+}
+
+// CAPass returns the -passin arguments for commands that read the CA key.
+func (t Tool) CAPass() []string {
+	if t.CAPassFile == "" {
+		return nil
+	}
+	return []string{"-passin", "file:" + t.CAPassFile}
+}
+
+// MinPassphrase is the shortest CA key passphrase accepted.
+const MinPassphrase = 16
+
+// KeyEncrypted reports whether a PEM private key file is encrypted (PKCS#8).
+func KeyEncrypted(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && bytes.Contains(b, []byte("-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+}
+
+// EncryptKey re-writes a private key as encrypted PKCS#8: AES-256-CBC under
+// a PBKDF2-HMAC-SHA-512 key (600 000 iterations), all in the FIPS provider.
+// The passphrase is the first line of passFile.
+func (t Tool) EncryptKey(in, out, passFile string) error {
+	b, err := os.ReadFile(passFile)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(bytes.SplitN(b, []byte("\n"), 2)[0])) < MinPassphrase {
+		return fmt.Errorf("passphrase in %s is shorter than %d characters", passFile, MinPassphrase)
+	}
+	if _, err := t.Run(append([]string{"pkcs8", "-topk8", "-in", in, "-out", out, "-v2", "aes-256-cbc",
+		"-v2prf", "hmacWithSHA512", "-iter", "600000", "-passout", "file:" + passFile}, fipsProps...)...); err != nil {
+		return err
+	}
+	return os.Chmod(out, 0o600)
+}
+
+// DecryptKey writes an encrypted PKCS#8 key back in the clear.
+func (t Tool) DecryptKey(in, out, passFile string) error {
+	if _, err := t.Run(append([]string{"pkcs8", "-in", in, "-out", out, "-passin", "file:" + passFile}, fipsProps...)...); err != nil {
+		return err
+	}
+	return os.Chmod(out, 0o600)
 }
 
 // Default returns the tool for a pqmesh install prefix (PQMESH_OPENSSL
-// overrides it).
+// overrides it). PQMESH_CA_PASS_FILE names the CA key's passphrase file.
 func Default() Tool {
 	p := os.Getenv("PQMESH_OPENSSL")
 	if p == "" {
 		p = "/opt/pqmesh/openssl"
 	}
-	return Tool{Bin: filepath.Join(p, "bin", "openssl"), Conf: filepath.Join(p, "ssl", "openssl.cnf")}
+	return Tool{Bin: filepath.Join(p, "bin", "openssl"), Conf: filepath.Join(p, "ssl", "openssl.cnf"),
+		CAPassFile: os.Getenv("PQMESH_CA_PASS_FILE")}
 }
 
 // Run executes openssl with the FIPS config and returns stdout.
@@ -83,9 +130,9 @@ func (t Tool) SignNode(caKey, caCert, csr, subject string, sans []string, days i
 		return err
 	}
 	defer os.Remove(ext)
-	_, err = t.Run("x509", "-req", "-in", csr, "-CA", caCert, "-CAkey", caKey,
-		"-subj", subject, "-days", fmt.Sprint(days), "-set_serial", "0x"+randHex(t),
-		"-extfile", ext, "-out", out)
+	_, err = t.Run(append([]string{"x509", "-req", "-in", csr, "-CA", caCert, "-CAkey", caKey,
+		"-subj", subject, "-days", fmt.Sprint(days), "-set_serial", "0x" + randHex(t),
+		"-extfile", ext, "-out", out}, t.CAPass()...)...)
 	return err
 }
 
@@ -110,9 +157,9 @@ func (t Tool) RenewNode(caKey, caCert, oldCertPEM, subject string, sans []string
 		return err
 	}
 	defer os.Remove(ext)
-	_, err = t.Run("x509", "-new", "-force_pubkey", pub, "-CA", caCert, "-CAkey", caKey,
-		"-subj", subject, "-days", fmt.Sprint(days), "-set_serial", "0x"+randHex(t),
-		"-extfile", ext, "-out", out)
+	_, err = t.Run(append([]string{"x509", "-new", "-force_pubkey", pub, "-CA", caCert, "-CAkey", caKey,
+		"-subj", subject, "-days", fmt.Sprint(days), "-set_serial", "0x" + randHex(t),
+		"-extfile", ext, "-out", out}, t.CAPass()...)...)
 	return err
 }
 

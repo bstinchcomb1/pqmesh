@@ -206,6 +206,33 @@ ctl acl --src '*' --dst '*' --rule-name "lab: full mesh" >/dev/null
 if wait_for 20 ping_ok node-a node-b && wait_for 10 ping_ok node-b node-a; then pass "full mesh restored: ping works both ways"
 else fail "full mesh not restored"; fi
 
+echo "== 10. CA rollover without re-enrolling anyone"
+all_yes() { local out; out=$(ctl ca-rollover --json) || return 1; jq -e "[.devices[] | .$1] | all" <<<"$out" >/dev/null; }
+newca_hash() { sha384sum "$LAB/state/ca-next.pem" | cut -d' ' -f1; }
+# jq -j: the PEM exactly as stored (it ends in a newline already)
+ctl ca-rollover --start >/dev/null
+if wait_for 30 all_yes trusts_new_ca; then pass "rollover started: every device holds the new CA as a second trusted CA"
+else fail "devices did not pick up the new CA: $(ctl ca-rollover | tail -n +3 | tr -s ' \n' ' ')"; fi
+cas() { in_node "$1" "$SW/sbin/swanctl" --uri "$VICI" --list-certs --type x509 --flag ca 2>/dev/null | grep -c 'subject:.*Root CA'; }
+if [ "$(cas node-a)" -ge 2 ]; then pass "node-a's charon trusts both CAs"; else fail "node-a's charon has $(cas node-a) CA(s)"; fi
+ctl ca-rollover --reissue >/dev/null
+if wait_for 30 all_yes new_cert; then pass "every device received its certificate from the new CA (same key)"
+else fail "devices did not pick up new certificates: $(ctl ca-rollover | tail -n +3 | tr -s ' \n' ' ')"; fi
+if wait_for 15 ping_ok node-a node-b && wait_for 15 ping_ok node-b node-a; then pass "traffic flows mid-rollover (mixed CAs trusted)"; else fail "no traffic mid-rollover"; fi
+want_ca=$(newca_hash)
+ctl ca-rollover --finish >/dev/null
+pinned() { [ "$(jq -j .ca_pem "$LAB/$1/netmap.json" | sha384sum | cut -d' ' -f1)" = "$want_ca" ]; }
+if wait_for 30 pinned node-a && wait_for 30 pinned node-b; then pass "finish: node-a and node-b switched their pinned CA to the announced new CA"
+else fail "nodes did not switch to the new CA"; fi
+# the agents closed their IKE_SAs at the switch; new ones authenticate under the new CA
+if wait_for 20 ping_ok node-b node-a; then pass "new IKE_SAs under the new CA only: traffic flows"; else fail "no traffic after the CA switch"; fi
+n0=$(grep -c 'IKE_SA pqmesh-node-a\[[0-9]*\] established' "$LAB/node-b/charon.log")
+in_node node-b "$SW/sbin/swanctl" --uri "$VICI" --rekey --ike pqmesh-node-a --reauth >/dev/null 2>&1
+if wait_for 20 bash -c "[ \$(grep -c 'IKE_SA pqmesh-node-a\[[0-9]*\] established' '$LAB/node-b/charon.log') -gt $n0 ]" &&
+   wait_for 15 ping_ok node-b node-a; then
+  pass "full re-authentication under the new CA only succeeded; traffic flows"
+else fail "re-authentication after the rollover failed"; fi
+
 echo; echo "Scenario summary"; printf '%s\n' "${RESULTS[@]}"
 f=$(printf '%s\n' "${RESULTS[@]}" | grep -c '^FAIL'); echo "$((${#RESULTS[@]} - f)) passed, $f failed"
 [ "$f" = 0 ]

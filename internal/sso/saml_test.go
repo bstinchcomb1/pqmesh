@@ -33,7 +33,7 @@ import (
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 )
 
-func tool(t *testing.T) ossl.Tool {
+func tool(t testing.TB) ossl.Tool {
 	t.Helper()
 	tl := ossl.Default()
 	if _, err := os.Stat(tl.Bin); err != nil {
@@ -47,7 +47,7 @@ type idpKey struct {
 	certDER []byte
 }
 
-func newRSAKey(t *testing.T, bits int) idpKey {
+func newRSAKey(t testing.TB, bits int) idpKey {
 	k, err := rsa.GenerateKey(rand.Reader, bits)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func newRSAKey(t *testing.T, bits int) idpKey {
 	return selfSign(t, k)
 }
 
-func newECKey(t *testing.T) idpKey {
+func newECKey(t testing.TB) idpKey {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func newECKey(t *testing.T) idpKey {
 	return selfSign(t, k)
 }
 
-func selfSign(t *testing.T, k crypto.Signer) idpKey {
+func selfSign(t testing.TB, k crypto.Signer) idpKey {
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "idp.example.org"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, k.Public(), k)
@@ -99,7 +99,7 @@ func idpMetadata(keys ...idpKey) string {
 </md:EntitiesDescriptor>`, idpEntity, kd.String(), idpSSO)
 }
 
-func samlProvider(t *testing.T, keys ...idpKey) *Provider {
+func samlProvider(t testing.TB, keys ...idpKey) *Provider {
 	t.Helper()
 	p, err := New(Config{Mode: "saml", PublicURL: publicURL, SAML: &SAML{IdPMetadata: idpMetadata(keys...)},
 		GroupMap: map[string]string{"cn=netops,ou=groups,dc=example,dc=org": "group:admins"}}, tool(t))
@@ -172,7 +172,7 @@ var rsaSHA256 = sigOpts{method: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha2
 // sign fills the <!--SIG--> marker of the element with the given ID with an
 // enveloped exc-c14n signature. Comments are not part of the canonical form,
 // so the marker does not change the digest.
-func sign(t *testing.T, doc string, id string, k idpKey, o sigOpts) string {
+func sign(t testing.TB, doc string, id string, k idpKey, o sigOpts) string {
 	t.Helper()
 	root, err := parseXML([]byte(doc))
 	if err != nil {

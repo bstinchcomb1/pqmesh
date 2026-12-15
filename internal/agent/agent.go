@@ -87,8 +87,16 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 	if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509").Set("flag", "CA").Set("data", m.CAPEM)); err != nil {
 		return fmt.Errorf("load-cert CA: %w", err)
 	}
-	if m.CRLPEM != "" { // charon's revocation plugin checks peers against it
-		if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509_CRL").Set("data", m.CRLPEM)); err != nil {
+	if m.NextCAPEM != "" { // CA rollover: the new CA is trusted too
+		if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509").Set("flag", "CA").Set("data", m.NextCAPEM)); err != nil {
+			return fmt.Errorf("load-cert next CA: %w", err)
+		}
+	}
+	for _, crl := range []string{m.CRLPEM, m.NextCRLPEM} { // charon's revocation plugin checks peers against them
+		if crl == "" {
+			continue
+		}
+		if _, err := c.Command("load-cert", vici.NewMessage().Set("type", "X509_CRL").Set("data", crl)); err != nil {
 			return fmt.Errorf("load-cert CRL: %w", err)
 		}
 	}
@@ -102,7 +110,7 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 	// Close CHILD_SAs the new configuration no longer allows before loading
 	// it: closing an SA removes its routes, and doing that after the new
 	// trap policies are in place would remove theirs too.
-	a.closeStaleChildren(c, want)
+	a.closeStaleChildren(c, want, netmap.PEMHash(m.CAPEM))
 	for _, name := range names {
 		if _, err := c.Command("load-conn", vici.NewMessage().Set(name, want[name])); err != nil {
 			return fmt.Errorf("load-conn %s: %w", name, err)
@@ -334,8 +342,10 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 	q.Set("wait", strconv.Itoa(int(wait/time.Second)))
 	q.Set("ca", netmap.PEMHash(m.CAPEM))
 	q.Set("cert", netmap.PEMHash(m.Self.CertPEM))
-	if m.CRLPEM != "" {
-		q.Set("crl", netmap.PEMHash(m.CRLPEM))
+	for param, pem := range map[string]string{"crl": m.CRLPEM, "next": m.NextCAPEM, "nextcrl": m.NextCRLPEM} {
+		if pem != "" {
+			q.Set(param, netmap.PEMHash(pem))
+		}
 	}
 	u := controlURL(m, port, "/v1/netmap?"+q.Encode())
 	ctx, cancel := context.WithTimeout(ctx, wait+30*time.Second)
@@ -372,7 +382,27 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 		nm.CAPEM = m.CAPEM
 	}
 	if nm.CAPEM != m.CAPEM {
-		return nil, fmt.Errorf("control returned a different CA certificate: refusing (re-enrol to rotate the CA)")
+		// The pinned CA changes only at the end of a rollover, and only to
+		// the CA this node was told about at its start (over this same
+		// authenticated channel).
+		if m.NextCAPEM == "" || nm.CAPEM != m.NextCAPEM {
+			return nil, fmt.Errorf("control returned a different CA certificate: refusing (not the announced rollover CA)")
+		}
+	}
+	fill := func(pem *string, hash string, held, what string) error {
+		if *pem == "" && hash != "" {
+			if held == "" || hash != netmap.PEMHash(held) {
+				return fmt.Errorf("control left out a %s this node does not hold", what)
+			}
+			*pem = held
+		}
+		return nil
+	}
+	if err := fill(&nm.NextCAPEM, nm.NextCASHA384, m.NextCAPEM, "rollover CA"); err != nil {
+		return nil, err
+	}
+	if err := fill(&nm.NextCRLPEM, nm.NextCRLSHA384, m.NextCRLPEM, "rollover CRL"); err != nil {
+		return nil, err
 	}
 	if nm.Self.CertPEM == "" {
 		nm.Self.CertPEM = m.Self.CertPEM
@@ -388,7 +418,7 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 		}
 		nm.CRLPEM = m.CRLPEM
 	}
-	nm.CASHA384, nm.CRLSHA384 = "", ""
+	nm.CASHA384, nm.CRLSHA384, nm.NextCASHA384, nm.NextCRLSHA384 = "", "", "", ""
 	return &nm, nm.Validate()
 }
 
@@ -485,13 +515,21 @@ func (a *Agent) sigPath() string { return filepath.Join(filepath.Dir(a.KeyPath),
 // without this a narrowed rule would only take effect at the next
 // re-authentication. Closed children come back on demand (trap) or at once
 // (kept-up), with the new selectors.
-func (a *Agent) closeStaleChildren(c *vici.Client, want map[string]*vici.Message) {
+func (a *Agent) closeStaleChildren(c *vici.Client, want map[string]*vici.Message, caHash string) {
 	if a.childSig == nil {
 		a.childSig = map[string]string{}
 		if b, err := os.ReadFile(a.sigPath()); err == nil {
 			_ = json.Unmarshal(b, &a.childSig)
 		}
 	}
+	// The end of a CA rollover: established IKE_SAs hold the old
+	// configuration (old certificate, old CA) and would fail to
+	// re-authenticate. Close them now, before the new configuration loads;
+	// they come back at once (kept-up) or on the next packet.
+	if old := a.childSig["#ca"]; old != "" && old != caHash {
+		a.closeAll(c)
+	}
+	a.childSig["#ca"] = caHash
 	changed := map[string]bool{}
 	for name, conn := range want {
 		sig := childSignature(conn)
@@ -501,7 +539,7 @@ func (a *Agent) closeStaleChildren(c *vici.Client, want map[string]*vici.Message
 		a.childSig[name] = sig
 	}
 	for name := range a.childSig {
-		if want[name] == nil {
+		if want[name] == nil && name != "#ca" {
 			delete(a.childSig, name)
 		}
 	}
@@ -531,6 +569,25 @@ func (a *Agent) closeStaleChildren(c *vici.Client, want map[string]*vici.Message
 					_, _ = c.Command("terminate", vici.NewMessage().Set("child-id", id).Set("timeout", "5000"))
 					a.log().Info("closed CHILD_SA after an access change", "conn", conn, "child", cs.Str("name"))
 				}
+			}
+		}
+	}
+}
+
+// closeAll closes every pqmesh IKE_SA (waiting up to 5 s for each).
+func (a *Agent) closeAll(c *vici.Client) {
+	evs, err := c.Streamed("list-sas", "list-sa", vici.NewMessage().Set("noblock", "yes"))
+	if err != nil {
+		return
+	}
+	for _, ev := range evs {
+		for _, conn := range ev.Keys() {
+			if !strings.HasPrefix(conn, swancfg.ConnPrefix) {
+				continue
+			}
+			if id := ev.Sub(conn).Str("uniqueid"); id != "" {
+				_, _ = c.Command("terminate", vici.NewMessage().Set("ike-id", id).Set("timeout", "5000"))
+				a.log().Info("closed IKE_SA after a CA change", "conn", conn)
 			}
 		}
 	}

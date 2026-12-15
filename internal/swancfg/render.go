@@ -137,7 +137,7 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 	remote := vici.NewMessage().
 		Set("auth", cnsa2.AuthConstraint).
 		Set("id", peer.Subject).
-		Set("cacerts", []string{m.CAPEM})
+		Set("cacerts", caCerts(m))
 
 	rts := []string{hostPrefix(peer.OverlayIP)}
 	for _, r := range peer.Routes {
@@ -371,4 +371,13 @@ func quote(v string) string {
 		return strconv.Quote(v)
 	}
 	return v
+}
+
+// caCerts are the CAs a peer's certificate may chain to: the mesh CA, and
+// during a rollover the new one too.
+func caCerts(m *netmap.NetMap) []string {
+	if m.NextCAPEM != "" {
+		return []string{m.CAPEM, m.NextCAPEM}
+	}
+	return []string{m.CAPEM}
 }

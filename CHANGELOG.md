@@ -20,6 +20,13 @@ First public preview.
   is off.
 
 ### Added
+- `pqmesh-control ca-rollover --start|--reissue|--finish`: replace the root CA without
+  re-enrolling devices, with per-device progress from their long-polls.
+- Fuzz tests for the XML parser and canonicaliser, SAML response validation, netmaps
+  and port specifications.
+- `pqmesh-control ca-key --encrypt`: the CA key encrypted at rest (PKCS#8,
+  AES-256-CBC, PBKDF2-HMAC-SHA-512, FIPS provider); signing commands take the
+  passphrase file from `PQMESH_CA_PASS_FILE`.
 - Certificate revocation: removing a device revokes all its unexpired certificates;
   the CA issues an ML-DSA-87 CRL (FIPS provider) that every netmap carries and every
   charon enforces. `pqmesh-control revoke --serial`, `pqmesh-control revoked`.

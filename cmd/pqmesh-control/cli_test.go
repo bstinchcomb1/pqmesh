@@ -130,3 +130,42 @@ func TestCLI(t *testing.T) {
 		t.Errorf("bad group name accepted: %s", out)
 	}
 }
+
+func TestCLICAKeyEncryption(t *testing.T) {
+	run := buildCLI(t)
+	if out, code := run("", "init", "--endpoint", "192.0.2.1"); code != 0 {
+		t.Fatal(out)
+	}
+	pass := filepath.Join(t.TempDir(), "pass")
+	if err := os.WriteFile(pass, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("", "ca-key", "--encrypt", "--pass-file", pass); code == 0 {
+		t.Fatalf("short passphrase accepted: %s", out)
+	}
+	if err := os.WriteFile(pass, []byte("correct horse battery staple\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("", "ca-key", "--encrypt", "--pass-file", pass); code != 0 {
+		t.Fatal(out)
+	}
+	if out, _ := run("", "ca-key"); !strings.Contains(out, "encrypted (PKCS#8") {
+		t.Fatalf("status: %s", out)
+	}
+	// with the passphrase, signing works; without it, it fails clearly
+	os.Setenv("PQMESH_CA_PASS_FILE", pass)
+	defer os.Unsetenv("PQMESH_CA_PASS_FILE")
+	if out, code := run("", "renew", "--name", "control"); code != 0 {
+		t.Fatalf("renew with the passphrase: %s", out)
+	}
+	os.Unsetenv("PQMESH_CA_PASS_FILE")
+	if out, code := run("", "renew", "--name", "control"); code == 0 || !strings.Contains(out, "PQMESH_CA_PASS_FILE") {
+		t.Fatalf("renew without the passphrase: %d %s", code, out)
+	}
+	if out, code := run("", "ca-key", "--decrypt", "--pass-file", pass); code != 0 {
+		t.Fatal(out)
+	}
+	if out, code := run("", "renew", "--name", "control"); code != 0 {
+		t.Fatalf("renew after decrypt: %s", out)
+	}
+}

@@ -35,6 +35,8 @@ Set up and enrol
   remove     remove a device and revoke its certificates; peers drop it within seconds
   revoke     revoke one older certificate by serial
   revoked    list revoked certificates (the CRL)
+  ca-key     encrypt the CA key at rest
+  ca-rollover replace the root CA without re-enrolling devices
   devices    list devices (alias: nodes)
   netmap     print the netmap a device receives
 
@@ -175,6 +177,47 @@ Example:
 		{name: "revoke", args: "--serial HEX [--reason keyCompromise]",
 			summary: "Revoke one certificate (an older one of a device; to cut a device off, use remove).", run: cmdRevoke},
 		{name: "revoked", args: "[--json]", summary: "List revoked certificates and the CRL number.", run: cmdRevoked},
+		{name: "ca-rollover", args: "[--start | --reissue | --finish [--force]]",
+			summary: "Replace the root CA without re-enrolling devices; with no flags, show progress.",
+			help: `Three steps, each waiting for the devices to catch up (the control server
+records which CA and certificate each device holds when it polls):
+
+  --start    create a new ML-DSA-87 CA; every device trusts it alongside the old one
+  --reissue  re-issue every device certificate under the new CA, for the key the
+             device already has; devices fetch theirs within seconds
+  --finish   the new CA becomes the only one; agents switch their pinned CA to it
+             (they accept a CA change only to the CA announced at --start)
+
+finish refuses while a device lacks its new certificate (it could no longer
+authenticate and would have to be enrolled again); --force overrides.
+
+Examples:
+  pqmesh-control ca-rollover --start
+  pqmesh-control ca-rollover            # every device: TRUSTS NEW CA yes
+  pqmesh-control ca-rollover --reissue
+  pqmesh-control ca-rollover            # every device: HAS CURRENT CERT yes
+  pqmesh-control ca-rollover --finish`,
+			run: cmdCARollover},
+		{name: "ca-key", args: "[--encrypt | --decrypt] --pass-file FILE",
+			summary: "Encrypt the CA key at rest (or decrypt it); with no flags, show whether it is encrypted.",
+			help: `The CA key signs every device certificate and CRL. Encrypted, a copy of the state
+directory (a backup, a stolen disk) is useless without the passphrase. The key is
+re-written as PKCS#8 with AES-256-CBC under PBKDF2-HMAC-SHA-512 (600 000
+iterations), in the FIPS provider.
+
+Afterwards every command that signs needs the passphrase file in
+PQMESH_CA_PASS_FILE: sign, renew, remove, revoke, and serve (renewals, CRLs).
+With systemd, keep the passphrase in an encrypted credential:
+  systemd-creds encrypt --name=ca-pass pass.txt /etc/pqmesh/ca-pass.cred
+  # pqmesh-control.service drop-in:
+  LoadCredentialEncrypted=ca-pass:/etc/pqmesh/ca-pass.cred
+  Environment=PQMESH_CA_PASS_FILE=%d/ca-pass
+
+Examples:
+  head -c 32 /dev/urandom | base64 > /root/ca-pass.txt
+  pqmesh-control ca-key --encrypt --pass-file /root/ca-pass.txt
+  pqmesh-control ca-key`,
+			run: cmdCAKey},
 		{name: "remove", args: "--name DEVICE",
 			summary: "Remove a device. Peers terminate and unload its tunnels within seconds.",
 			run:     cmdRemove},
@@ -346,6 +389,118 @@ func cmdRemove(c *cli) error {
 	s.Audit("cli", "remove-device", map[string]string{"device": *name})
 	fmt.Printf("removed %s and revoked its certificates: peers drop its connection and load the new CRL within seconds\n", *name)
 	return nil
+}
+
+func cmdCAKey(c *cli) error {
+	encrypt := c.fs.Bool("encrypt", false, "encrypt the CA key with the passphrase in --pass-file")
+	decrypt := c.fs.Bool("decrypt", false, "store the CA key in the clear again")
+	pass := c.fs.String("pass-file", "", "file whose first line is the passphrase (at least 16 characters)")
+	c.parse(args())
+	s := c.open()
+	key := filepath.Join(*c.state, "ca.key")
+	if !*encrypt && !*decrypt {
+		if ossl.KeyEncrypted(key) {
+			fmt.Printf("%s: encrypted (PKCS#8, AES-256-CBC, PBKDF2-HMAC-SHA-512)\n", key)
+			if c.tool.CAPassFile == "" {
+				fmt.Println("PQMESH_CA_PASS_FILE is not set: signing, renewal and CRLs will fail until it is")
+			}
+		} else {
+			fmt.Printf("%s: not encrypted (protected by file permissions only)\n", key)
+		}
+		return nil
+	}
+	if *encrypt == *decrypt {
+		return usagef("ca-key: --encrypt or --decrypt, not both")
+	}
+	if *pass == "" {
+		return usagef("ca-key needs --pass-file")
+	}
+	if err := s.EncryptCAKey(*pass, *decrypt); err != nil {
+		return err
+	}
+	action := map[bool]string{true: "decrypt-ca-key", false: "encrypt-ca-key"}[*decrypt]
+	s.Audit("cli", action, nil)
+	if *decrypt {
+		fmt.Println("CA key decrypted. Unset PQMESH_CA_PASS_FILE.")
+	} else {
+		fmt.Printf("CA key encrypted. Every command that signs (sign, renew, remove, revoke, serve)\n"+
+			"now needs PQMESH_CA_PASS_FILE=%s, or the passphrase in another file. Keep a copy of\n"+
+			"the passphrase apart from backups of %s.\n", *pass, *c.state)
+	}
+	return nil
+}
+
+func cmdCARollover(c *cli) error {
+	start := c.fs.Bool("start", false, "step 1: create the new CA and distribute it as a second trusted CA")
+	reissue := c.fs.Bool("reissue", false, "step 2: re-issue every device certificate under the new CA")
+	finish := c.fs.Bool("finish", false, "step 3: make the new CA the only CA")
+	force := c.fs.Bool("force", false, "finish even if some devices are behind (they must then be enrolled again)")
+	c.json = c.fs.Bool("json", false, "JSON output (status)")
+	c.parse(args())
+	s := c.open()
+	n := 0
+	for _, b := range []bool{*start, *reissue, *finish} {
+		if b {
+			n++
+		}
+	}
+	if n > 1 {
+		return usagef("ca-rollover: one step at a time")
+	}
+	switch {
+	case *start:
+		if err := s.RolloverStart(); err != nil {
+			return err
+		}
+		s.Audit("cli", "ca-rollover-start", nil)
+		fmt.Println("new CA created and sent to every device as a second trusted CA.")
+		fmt.Println("next: wait until 'pqmesh-control ca-rollover' shows every device trusts it, then --reissue")
+		return nil
+	case *reissue:
+		if err := s.RolloverReissue(); err != nil {
+			return err
+		}
+		s.Audit("cli", "ca-rollover-reissue", nil)
+		fmt.Println("every device certificate re-issued under the new CA; devices pick theirs up within seconds.")
+		fmt.Println("next: wait until every device has its new certificate, then --finish")
+		return nil
+	case *finish:
+		behind, err := s.RolloverFinish(*force)
+		if err != nil {
+			return err
+		}
+		s.Audit("cli", "ca-rollover-finish", map[string]any{"behind": behind})
+		fmt.Println("the new CA is now the only CA; the old CA key and certificate are in retired/ (delete the key once you are sure).")
+		if len(behind) > 0 {
+			fmt.Printf("enrol these devices again: %s\n", strings.Join(behind, " "))
+		}
+		return nil
+	}
+	p := s.RolloverProgress()
+	if *c.json {
+		printJSON(map[string]any{"rollover": s.Rollover, "devices": p})
+		return nil
+	}
+	if s.Rollover == nil {
+		fmt.Println("no CA rollover in progress (start one with --start)")
+		return nil
+	}
+	step := "1 of 3: distributing the new CA (next: --reissue)"
+	if s.Rollover.Reissued {
+		step = "2 of 3: certificates re-issued (next: --finish)"
+	}
+	fmt.Printf("CA rollover started %s, step %s\n\n", s.Rollover.Started.Format("2006-01-02 15:04"), step)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "DEVICE\tTRUSTS NEW CA\tHAS CURRENT CERT\tLAST SEEN")
+	yes := map[bool]string{true: "yes", false: "NO"}
+	for _, d := range p {
+		seen := "never"
+		if !d.Seen.IsZero() {
+			seen = d.Seen.Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", d.Name, yes[d.TrustsNew], yes[d.NewCert], seen)
+	}
+	return tw.Flush()
 }
 
 func cmdRevoke(c *cli) error {

@@ -110,6 +110,10 @@ for the route.
   provider), every netmap carries it, agents load it into charon, and charon's
   revocation plugin checks peers against it during IKE_AUTH. An HSM-backed CA key is on
   the roadmap (M3).
+* The CA can be replaced without re-enrolment (`ca-rollover`): the new CA is first
+  trusted alongside the old, then every certificate is re-issued under it, then it
+  becomes the only CA. Agents switch their pinned CA only to the CA announced at the
+  start, received over the authenticated tunnel to the control node.
 
 ## Mesh model
 

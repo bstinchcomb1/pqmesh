@@ -61,6 +61,13 @@ type NetMap struct {
 	// (CRLSHA384 names it).
 	CRLPEM    string `json:"crl_pem,omitempty"`
 	CRLSHA384 string `json:"crl_sha384,omitempty"`
+	// NextCAPEM, during a CA rollover, is the new root CA: trusted alongside
+	// CAPEM, and the only CA the agent will switch its pin to. NextCRLPEM is
+	// the CRL it signs. Both omitted, like CAPEM, when the agent holds them.
+	NextCAPEM     string `json:"next_ca_pem,omitempty"`
+	NextCASHA384  string `json:"next_ca_sha384,omitempty"`
+	NextCRLPEM    string `json:"next_crl_pem,omitempty"`
+	NextCRLSHA384 string `json:"next_crl_sha384,omitempty"`
 	// ControlOverlayIP is where the control API listens (inside the mesh).
 	ControlOverlayIP netip.Addr `json:"control_overlay_ip"`
 	// OverlayCIDR is the whole overlay range (anti-spoofing scope).

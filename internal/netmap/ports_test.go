@@ -33,3 +33,22 @@ func TestParsePortSpec(t *testing.T) {
 		t.Fatalf("NormPorts %v %v", n, err)
 	}
 }
+
+func FuzzParsePortSpec(f *testing.F) {
+	for _, s := range []string{"tcp/22", "udp/1-65535", "icmp", "tcp", "tcp/0", "x/1", "tcp/5-4"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		p, err := ParsePortSpec(s)
+		if err != nil {
+			return
+		}
+		if p.From > p.To || (p.Proto != "icmp" && p.From == 0 && !p.AllPorts()) {
+			t.Fatalf("%q parsed to a bad range %+v", s, p)
+		}
+		q, err := ParsePortSpec(p.String())
+		if err != nil || q != p {
+			t.Fatalf("%q: round trip %q -> %+v %v", s, p.String(), q, err)
+		}
+	})
+}

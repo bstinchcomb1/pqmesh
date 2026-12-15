@@ -8,12 +8,13 @@
 == 2. node removal propagates
   PASS  new node-z appears on node-a within seconds (long-poll; no polling delay)
   PASS  removed node-z is unloaded on node-a; it has no connection left to reconnect with
-  PASS  removal recorded on control
+  PASS  removal revoked node-z's certificate (on the CRL)
+  PASS  node-a's charon loaded the new CRL listing node-z
 == 3. operator wipes connections with swanctl --load-conns
   PASS  agent restored its connections (right after wipe: 'none')
   PASS  traffic flows again
 == 4. charon crashes and restarts on node-b; the agent keeps running
-  PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 6 s
+  PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 5 s
   PASS  agent log shows the repair
 == 5. CA refuses a classical key
   PASS  ECDSA P-384 CSR refused: /tmp/pqmesh-lab/classical/ec.csr: public key algorithm 1.2.840.10045.2.1 is not ML-DSA-87 (2.16.840.1.101.3.4.3.19); generate the key with `pqmeshd keygen`
@@ -21,9 +22,28 @@
   PASS  node-a over the tunnel: HTTP 200
   PASS  API not reachable on the control node's underlay address
 == 7. certificate renewal
-  PASS  node-b received its renewed certificate within seconds (7D7659D50A9F66495A63CBFAA5B4CE47 -> 74A04649EFAEAA9E2B04358632CF213D)
-  PASS  node-b's charon reloaded its connections with the renewed certificate (serial 74:a0:46:49:ef:ae:aa:9e:2b:04:35:86:32:cf:21:3d)
+  PASS  node-b received its renewed certificate within seconds (7B0F2E4DEC5895F88799B01FCCC85424 -> 712C3654BD3EB8AA1E38A20A0546009E)
+  PASS  node-b's charon reloaded its connections with the renewed certificate (serial 71:2c:36:54:bd:3e:b8:aa:1e:38:a2:0a:05:46:00:9e)
   PASS  full re-authentication with the renewed certificate succeeded; traffic flows
+== 8. a revoked certificate is refused during IKE_AUTH
+  PASS  control: node-b's pre-renewal certificate (7B0F2E4DEC5895F88799B01FCCC85424) still authenticates while not revoked
+  PASS  revoked 7B0F2E4DEC5895F88799B01FCCC85424; node-a loaded the new CRL within seconds
+  PASS  node-a refused the revoked certificate during IKE_AUTH (charon: certificate was revoked)
+  PASS  node-b's current certificate is unaffected; traffic flows
+== 9. service-specific rules (ports) are enforced by IPsec
+  PASS  node-a's connection to node-b now has a tcp/8080 CHILD_SA and a drop policy for the rest
+  PASS  node-a -> node-b tcp/8080 works
+  PASS  node-a -> node-b ping (icmp) is dropped
+  PASS  node-b -> node-a tcp/8080 is dropped (the rule is one-way)
+  PASS  full mesh restored: ping works both ways
+== 10. CA rollover without re-enrolling anyone
+  PASS  rollover started: every device holds the new CA as a second trusted CA
+  PASS  node-a's charon trusts both CAs
+  PASS  every device received its certificate from the new CA (same key)
+  PASS  traffic flows mid-rollover (mixed CAs trusted)
+  PASS  finish: node-a and node-b switched their pinned CA to the announced new CA
+  PASS  new IKE_SAs under the new CA only: traffic flows
+  PASS  full re-authentication under the new CA only succeeded; traffic flows
 
 Scenario summary
 PASS  with no rules node-a and node-b are isolated: connection and SA gone, traffic refused
@@ -34,16 +54,32 @@ PASS  admin API answers alice@node-a: identity is the device's tunnel certificat
 PASS  admin web UI for local users on the control host (127.0.0.1:8081)
 PASS  new node-z appears on node-a within seconds (long-poll; no polling delay)
 PASS  removed node-z is unloaded on node-a; it has no connection left to reconnect with
-PASS  removal recorded on control
+PASS  removal revoked node-z's certificate (on the CRL)
+PASS  node-a's charon loaded the new CRL listing node-z
 PASS  agent restored its connections (right after wipe: 'none')
 PASS  traffic flows again
-PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 6 s
+PASS  new charon got its key, CA and connections back from the running agent; traffic both ways after 5 s
 PASS  agent log shows the repair
 PASS  ECDSA P-384 CSR refused: /tmp/pqmesh-lab/classical/ec.csr: public key algorithm 1.2.840.10045.2.1 is not ML-DSA-87 (2.16.840.1.101.3.4.3.19); generate the key with `pqmeshd keygen`
 PASS  node-a over the tunnel: HTTP 200
 PASS  API not reachable on the control node's underlay address
-PASS  node-b received its renewed certificate within seconds (7D7659D50A9F66495A63CBFAA5B4CE47 -> 74A04649EFAEAA9E2B04358632CF213D)
-PASS  node-b's charon reloaded its connections with the renewed certificate (serial 74:a0:46:49:ef:ae:aa:9e:2b:04:35:86:32:cf:21:3d)
+PASS  node-b received its renewed certificate within seconds (7B0F2E4DEC5895F88799B01FCCC85424 -> 712C3654BD3EB8AA1E38A20A0546009E)
+PASS  node-b's charon reloaded its connections with the renewed certificate (serial 71:2c:36:54:bd:3e:b8:aa:1e:38:a2:0a:05:46:00:9e)
 PASS  full re-authentication with the renewed certificate succeeded; traffic flows
-19 passed, 0 failed
-SUMMARY: 19 passed, 0 failed
+PASS  control: node-b's pre-renewal certificate (7B0F2E4DEC5895F88799B01FCCC85424) still authenticates while not revoked
+PASS  revoked 7B0F2E4DEC5895F88799B01FCCC85424; node-a loaded the new CRL within seconds
+PASS  node-a refused the revoked certificate during IKE_AUTH (charon: certificate was revoked)
+PASS  node-b's current certificate is unaffected; traffic flows
+PASS  node-a's connection to node-b now has a tcp/8080 CHILD_SA and a drop policy for the rest
+PASS  node-a -> node-b tcp/8080 works
+PASS  node-a -> node-b ping (icmp) is dropped
+PASS  node-b -> node-a tcp/8080 is dropped (the rule is one-way)
+PASS  full mesh restored: ping works both ways
+PASS  rollover started: every device holds the new CA as a second trusted CA
+PASS  node-a's charon trusts both CAs
+PASS  every device received its certificate from the new CA (same key)
+PASS  traffic flows mid-rollover (mixed CAs trusted)
+PASS  finish: node-a and node-b switched their pinned CA to the announced new CA
+PASS  new IKE_SAs under the new CA only: traffic flows
+PASS  full re-authentication under the new CA only succeeded; traffic flows
+36 passed, 0 failed

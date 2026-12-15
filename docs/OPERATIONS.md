@@ -228,12 +228,61 @@ The root CA lasts 10 years. Rolling it over means re-enrolling every node (roadm
 `/var/lib/pqmesh-control/ca.key` is the root of trust. It is ML-DSA-87, mode 0600, and
 the directory is 0700.
 
+* **Encrypt it at rest**, so a backup or a stolen disk is useless without the
+  passphrase. The key is re-written as PKCS#8 (AES-256-CBC, PBKDF2-HMAC-SHA-512, 600 000
+  iterations) in the FIPS provider:
+
+  ```bash
+  head -c 32 /dev/urandom | base64 > /root/ca-pass.txt     # keep a copy offline
+  pqmesh-control ca-key --encrypt --pass-file /root/ca-pass.txt
+  export PQMESH_CA_PASS_FILE=/root/ca-pass.txt              # for sign, renew, remove, revoke
+  ```
+
+  For the systemd service, store the passphrase as an encrypted credential (bound to
+  the host's TPM where there is one) rather than a plain file:
+
+  ```bash
+  systemd-creds encrypt --name=ca-pass /root/ca-pass.txt /etc/pqmesh/ca-pass.cred
+  systemctl edit pqmesh-control      # add:
+  #   [Service]
+  #   LoadCredentialEncrypted=ca-pass:/etc/pqmesh/ca-pass.cred
+  #   Environment=PQMESH_CA_PASS_FILE=%d/ca-pass
+  ```
+
+  `pqmesh-control ca-key` shows whether the key is encrypted; `--decrypt` undoes it.
 * Back up the whole state directory, encrypted, after every `init`, `sign`, `acl` and
   `remove`.
-* `sign` is the only operation that needs `ca.key`. A more conservative setup keeps the
-  state directory on the control host but signs on an offline machine, then copies
-  `state.json` and `issued/` back.
+* The CA key signs certificates (`sign`, `renew`) and CRLs (`remove`, `revoke`, and
+  `serve` weekly). A more conservative setup signs on an offline machine and copies
+  `state.json`, `crl.pem` and `issued/` back; then run `serve --renew-before 0` and
+  re-issue the CRL offline at least every 30 days.
 * HSM-backed signing (PKCS#11, ML-DSA-capable HSMs) is roadmap item M3.
+
+## Replacing the CA (rollover)
+
+The root CA is valid for 10 years. To replace it (it is ageing, or its key may have been
+exposed) without enrolling every device again:
+
+```bash
+pqmesh-control ca-rollover --start     # new ML-DSA-87 CA, trusted alongside the old one
+pqmesh-control ca-rollover             # wait: every device "TRUSTS NEW CA yes"
+pqmesh-control ca-rollover --reissue   # every certificate re-issued under the new CA
+pqmesh-control ca-rollover             # wait: every device "HAS CURRENT CERT yes"
+pqmesh-control ca-rollover --finish    # the new CA becomes the only one
+```
+
+The control server learns what each device holds from the fingerprints in its
+long-polls (`seen.json`), so the status is current within one poll. Agents accept a
+change of their pinned CA only to the CA announced at `--start`, received over the tunnel
+to the control node. At `--finish` they close their IKE_SAs once so the next ones
+authenticate under the new CA (a few seconds of re-establishment). `--finish` refuses
+while a device lacks its new certificate, since it could then no longer authenticate;
+`--force` overrides, and such devices must be enrolled again. The old CA key and
+certificate move to `retired/`: delete the key when you are sure.
+
+If the old CA key was compromised, an attacker could still issue certificates the mesh
+trusts until `--finish`: run the three steps back to back, and remove (revoke) devices
+you suspect.
 
 ## Monitoring
 

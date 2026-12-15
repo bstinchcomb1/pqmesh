@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 )
 
 // Certificate revocation. Every certificate the CA issues is recorded; when a
@@ -165,6 +167,9 @@ func (s *State) RevokeSerial(serial, reason string) (string, error) {
 // writeCRLLocked issues a new CRL for the unexpired revoked certificates,
 // signed with the CA key in the FIPS provider (openssl ca -gencrl).
 func (s *State) writeCRLLocked() error {
+	if err := s.checkCAKey(); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "pqmesh-crl-*")
 	if err != nil {
 		return err
@@ -190,8 +195,18 @@ func (s *State) writeCRLLocked() error {
 			r.NotAfter.UTC().Format("060102150405Z"), r.At.UTC().Format("060102150405Z"), reason, serial, r.Name)
 	}
 	s.CRLNumber++
+	if err := s.gencrl(dir, idx.String(), s.path("ca.key"), s.path("ca.pem"), "crl.pem"); err != nil {
+		return err
+	}
+	if s.Rollover != nil { // the same list, signed by the new CA too
+		return s.gencrl(dir, idx.String(), s.path(nextKey), s.path(nextCA), nextCRL)
+	}
+	return nil
+}
+
+func (s *State) gencrl(dir, index, key, cert, out string) error {
 	files := map[string]string{
-		"index.txt": idx.String(),
+		"index.txt": index,
 		"crlnumber": fmt.Sprintf("%04X\n", s.CRLNumber),
 		"ca.cnf": fmt.Sprintf("[ca]\ndefault_ca = mesh\n[mesh]\ndatabase = %[1]s/index.txt\ncrlnumber = %[1]s/crlnumber\n"+
 			"default_crl_days = %[2]d\ncrl_extensions = crlext\n[crlext]\nauthorityKeyIdentifier = keyid\n", dir, CRLDays),
@@ -201,12 +216,12 @@ func (s *State) writeCRLLocked() error {
 			return err
 		}
 	}
-	tmp := s.path("crl.pem.tmp")
-	if _, err := s.ssl.Run("ca", "-gencrl", "-config", dir+"/ca.cnf", "-keyfile", s.path("ca.key"),
-		"-cert", s.path("ca.pem"), "-out", tmp); err != nil {
+	tmp := s.path(out + ".tmp")
+	if _, err := s.ssl.Run(append([]string{"ca", "-gencrl", "-config", dir + "/ca.cnf", "-keyfile", key,
+		"-cert", cert, "-out", tmp}, s.ssl.CAPass()...)...); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path("crl.pem"))
+	return os.Rename(tmp, s.path(out))
 }
 
 // CRLDue reports whether the CRL is missing or older than CRLRefresh.
@@ -227,4 +242,39 @@ func (s *State) CRLPEM() string {
 		return ""
 	}
 	return string(b)
+}
+
+// checkCAKey fails early, with a useful message, when the CA key is
+// encrypted and no passphrase file was given.
+func (s *State) checkCAKey() error {
+	if ossl.KeyEncrypted(s.path("ca.key")) && s.ssl.CAPassFile == "" {
+		return errors.New("the CA key is encrypted: set PQMESH_CA_PASS_FILE to its passphrase file (see pqmesh-control help ca-key)")
+	}
+	return nil
+}
+
+// EncryptCAKey encrypts the CA key at rest (or decrypts it, decrypt=true).
+func (s *State) EncryptCAKey(passFile string, decrypt bool) error {
+	unlock, err := lockFile(s.path("state.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	key, tmp := s.path("ca.key"), s.path("ca.key.new")
+	enc := ossl.KeyEncrypted(key)
+	switch {
+	case decrypt && !enc:
+		return errors.New("the CA key is not encrypted")
+	case !decrypt && enc:
+		return errors.New("the CA key is already encrypted")
+	case decrypt:
+		err = s.ssl.DecryptKey(key, tmp, passFile)
+	default:
+		err = s.ssl.EncryptKey(key, tmp, passFile)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, key)
 }

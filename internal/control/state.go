@@ -78,11 +78,13 @@ type State struct {
 	Revoked []Revocation            `json:"revoked,omitempty"`
 	Issued  []IssuedCert            `json:"issued,omitempty"`
 	// CRLNumber is the number of the last CRL issued.
-	CRLNumber int               `json:"crl_number,omitempty"`
-	Users     map[string]*User  `json:"users,omitempty"`
-	Groups    map[string]*Group `json:"groups,omitempty"`
-	Owners    map[string]string `json:"owners,omitempty"` // device -> user
-	Version   int               `json:"version"`
+	CRLNumber int `json:"crl_number,omitempty"`
+	// Rollover is set while the root CA is being replaced (rollover.go).
+	Rollover *Rollover         `json:"rollover,omitempty"`
+	Users    map[string]*User  `json:"users,omitempty"`
+	Groups   map[string]*Group `json:"groups,omitempty"`
+	Owners   map[string]string `json:"owners,omitempty"` // device -> user
+	Version  int               `json:"version"`
 
 	dir string
 	ssl ossl.Tool
@@ -265,6 +267,9 @@ func (s *State) Sign(csr, name string, endpoints, tags []string, ikePort int) (*
 	if err := checkCSR(csr); err != nil {
 		return nil, err
 	}
+	if err := s.checkCAKey(); err != nil {
+		return nil, err
+	}
 	var n *netmap.Node
 	err := s.mutate(func() error {
 		if _, ok := s.Nodes[name]; ok {
@@ -276,7 +281,8 @@ func (s *State) Sign(csr, name string, endpoints, tags []string, ikePort int) (*
 		}
 		out := s.path(filepath.Join("issued", name+".pem"))
 		sans := []string{"DNS:" + name + "." + sanitizeDNS(s.Org) + ".mesh", "IP:" + ip.String()}
-		if err := s.ssl.SignNode(s.path("ca.key"), s.path("ca.pem"), csr,
+		caKey, caCert := s.signingCA()
+		if err := s.ssl.SignNode(caKey, caCert, csr,
 			fmt.Sprintf("/O=%s/CN=%s", s.Org, name), sans, CertLifetimeDays, out); err != nil {
 			return err
 		}
@@ -319,6 +325,9 @@ func (s *State) Renew(name string) error {
 }
 
 func (s *State) renewLocked(name string) error {
+	if err := s.checkCAKey(); err != nil {
+		return err
+	}
 	n, ok := s.Nodes[name]
 	if !ok {
 		return fmt.Errorf("no node %q", name)
@@ -326,7 +335,8 @@ func (s *State) renewLocked(name string) error {
 	out := s.path(filepath.Join("issued", name+".pem"))
 	sans := []string{"DNS:" + name + "." + sanitizeDNS(s.Org) + ".mesh", "IP:" + n.OverlayIP.String()}
 	tmp := out + ".new"
-	if err := s.ssl.RenewNode(s.path("ca.key"), s.path("ca.pem"), n.CertPEM,
+	caKey, caCert := s.signingCA()
+	if err := s.ssl.RenewNode(caKey, caCert, n.CertPEM,
 		fmt.Sprintf("/O=%s/CN=%s", s.Org, name), sans, CertLifetimeDays, tmp); err != nil {
 		return err
 	}
@@ -496,6 +506,16 @@ func (s *State) NetMapFor(name string) (*netmap.NetMap, error) {
 		return nil, err
 	}
 	m := &netmap.NetMap{Version: s.Version, Self: *self, CAPEM: string(ca), OverlayCIDR: s.CIDR, CRLPEM: s.CRLPEM()}
+	if s.Rollover != nil {
+		next, err := os.ReadFile(s.path(nextCA))
+		if err != nil {
+			return nil, err
+		}
+		m.NextCAPEM = string(next)
+		if b, err := os.ReadFile(s.path(nextCRL)); err == nil {
+			m.NextCRLPEM = string(b)
+		}
+	}
 	if c, ok := s.Nodes[s.Control]; ok {
 		m.ControlOverlayIP = c.OverlayIP
 	}
