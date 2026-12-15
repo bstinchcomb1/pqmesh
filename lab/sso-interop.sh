@@ -20,10 +20,16 @@ RESULTS=()
 pass() { RESULTS+=("PASS  $*"); echo "  PASS  $*"; }
 fail() { RESULTS+=("FAIL  $*"); echo "  FAIL  $*"; }
 inns() { ip netns exec "$NS" "$@"; }
+# Background servers: 'ip netns exec' itself (not the inns function, which would
+# put a subshell in the background) so that $! is the server, and with stdout
+# off the caller's pipe, so a 'script | tee' always sees EOF.
+bgns() { ip netns exec "$NS" "$@" </dev/null & PIDS+=($!); }
 ctl() { "$BIN/pqmesh-control" "$@" --state "$WORK/state"; }
 PIDS=()
 cleanup() {
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
+  # and anything else still running in the namespace
+  ip netns pids "$NS" 2>/dev/null | xargs -r kill 2>/dev/null
   wait 2>/dev/null
   ip netns del "$NS" 2>/dev/null
 }
@@ -45,8 +51,7 @@ ADMIN="http://$CIP:8080"
 ctl group --name group:netops --description "network operations" >/dev/null
 
 start_control() {
-  inns env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmesh-control" serve --state "$WORK/state" --admin-listen "" >>"$WORK/control.log" 2>&1 &
-  PIDS+=($!)
+  bgns env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmesh-control" serve --state "$WORK/state" --admin-listen "" >>"$WORK/control.log" 2>&1
   wait_http "$ADMIN/admin/sso/login" || { echo "control server did not start"; tail "$WORK/control.log"; exit 1; }
 }
 stop_control() { kill "${PIDS[-1]}" 2>/dev/null; wait "${PIDS[-1]}" 2>/dev/null; unset 'PIDS[-1]'; }
@@ -68,8 +73,7 @@ if xmllint --noout "$WORK/sp-metadata.xml" 2>/dev/null && grep -q 'WantAssertion
 else
   fail "SP metadata"
 fi
-inns python3 -I "$ROOT/lab/sso/idp.py" saml "{\"base\":\"$SAML_IDP\",\"key\":\"$WORK/idp.key\",\"cert\":\"$WORK/idp.crt\",\"sp_metadata\":\"$WORK/sp-metadata.xml\"}" 2>>"$WORK/idp.log" &
-PIDS+=($!)
+bgns python3 -I "$ROOT/lab/sso/idp.py" saml "{\"base\":\"$SAML_IDP\",\"key\":\"$WORK/idp.key\",\"cert\":\"$WORK/idp.crt\",\"sp_metadata\":\"$WORK/sp-metadata.xml\"}" >>"$WORK/idp.log" 2>&1
 start_control
 wait_http "$SAML_IDP/none" || { echo "IdP did not start"; exit 1; }
 
@@ -112,8 +116,7 @@ stop_control
 
 echo "== OIDC: jwcrypto-signed ID tokens"
 OIDC_IDP=http://127.0.0.1:9444
-inns python3 -I "$ROOT/lab/sso/idp.py" oidc "{\"base\":\"$OIDC_IDP\"}" 2>>"$WORK/idp.log" &
-PIDS+=($!)
+bgns python3 -I "$ROOT/lab/sso/idp.py" oidc "{\"base\":\"$OIDC_IDP\"}" >>"$WORK/idp.log" 2>&1
 wait_http "$OIDC_IDP/jwks" || { echo "OIDC provider did not start"; exit 1; }
 printf 's3cret-oidc\n' >"$WORK/oidc-secret"
 if ctl sso oidc --issuer "$OIDC_IDP" --client-id pqmesh --client-secret-file "$WORK/oidc-secret" --public-url "$ADMIN" >/dev/null &&

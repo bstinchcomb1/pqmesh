@@ -50,6 +50,7 @@ jobs:
   lab:
     name: lab (${{ matrix.dataplane }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -91,12 +92,15 @@ jobs:
           grep -q "NOT COMPLIANT" negative.txt
       - name: operator and failure scenarios (ACLs, removal, crashes, renewal)
         run: sudo lab/scenarios.sh | tee scenarios.txt
+        timeout-minutes: 20
       - name: single sign-on interop (pysaml2 Shibboleth-style IdP, jwcrypto OIDC)
         if: matrix.dataplane == 'libipsec'
         run: sudo lab/sso-interop.sh | tee sso-interop.txt
+        timeout-minutes: 10
       - name: Opengear simulator
         if: matrix.dataplane == 'libipsec'
         run: sudo lab/opengear-sim.sh run | tee opengear-sim.txt
+        timeout-minutes: 20
       - name: throughput (informational; also appears in the job summary)
         run: |
           sudo lab/bench.sh 10 | tee bench.txt
@@ -116,6 +120,7 @@ jobs:
   opengear-armv7:
     name: Opengear CM8100 simulator (real ARMv7 binaries under QEMU)
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
