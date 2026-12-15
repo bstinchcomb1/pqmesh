@@ -18,9 +18,10 @@ jobs:
     name: go (fmt, vet, test, cross-compile, vuln)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
+          cache: false
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
@@ -40,7 +41,7 @@ jobs:
     name: shellcheck
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update -q && sudo apt-get install -yq shellcheck mandoc
       - run: shellcheck -S warning third_party/*.sh scripts/*.sh lab/*.sh deploy/docker/entrypoint.sh
       - name: man pages
@@ -54,9 +55,10 @@ jobs:
       matrix:
         dataplane: [libipsec, mixed, kernel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
+          cache: false
           go-version-file: go.mod
       - name: build dependencies
         run: |
@@ -103,7 +105,7 @@ jobs:
       - name: logs
         if: always()
         run: sudo tar -C /tmp -czf lab-logs.tgz pqmesh-lab || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lab-${{ matrix.dataplane }}
@@ -115,11 +117,12 @@ jobs:
     name: Opengear CM8100 simulator (real ARMv7 binaries under QEMU)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
+          cache: false
           go-version-file: go.mod
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm
       - name: dependencies
@@ -152,7 +155,7 @@ jobs:
           sudo SAVE_KEYS=0 lab/lab.sh up
           sudo lab/opengear-sim.sh run | tee opengear-sim-armv7.txt
           grep -q "ARMv7 binaries under qemu-arm" opengear-sim-armv7.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: opengear-armv7

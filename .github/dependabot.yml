@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:            # one PR (and one CI run) for all action updates
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /deploy/docker
     schedule:
