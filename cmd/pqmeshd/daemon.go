@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,6 +110,11 @@ func (d *daemon) Status(ctx context.Context) localapi.Status {
 	d.mu.Unlock()
 	if m == nil {
 		st.State = localapi.NeedsLogin
+		// a sign-in link the installer left (or an earlier sign-in used):
+		// the tray's "Sign in" reuses it
+		if b, err := os.ReadFile(d.linkPath()); err == nil {
+			st.LoginLink = strings.TrimSpace(string(b))
+		}
 		return st
 	}
 	st.Name, st.OverlayIP = m.Self.Name, m.Self.OverlayIP.String()

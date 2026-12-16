@@ -25,10 +25,6 @@ First public preview.
   on failure, `pqmeshd install`/`uninstall`, and a tray app (status light, Connected
   switch, Sign in from the clipboard) that needs no elevation.
 
-### Changed
-- CI: heavy jobs (labs, emulated ARM build, Docker, macOS, CodeQL, soak) run only by hand
-  or for release tags; Dependabot runs monthly.
-
 ### Fixed
 - `lab/sso-interop.sh` stops the servers it starts (the libipsec CI job hung for hours
   after every check had passed); CI jobs and long steps have timeouts.

@@ -18,7 +18,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TGZ=${1:-$(ls -t "$ROOT"/validation/dist/pqmesh-*-linux-amd64.tar.gz "$ROOT"/dist/pqmesh-*-linux-amd64.tar.gz 2>/dev/null | head -1)}
 [ -f "$TGZ" ] || { echo "no amd64 release tarball; run scripts/make-dist.sh first"; exit 2; }
-IMG=pqmesh-systemd-test
+IMG=pqmesh-systemd-test:2
 NET=pqmesh-sd
 RESULTS=()
 pass() { RESULTS+=("PASS  $*"); echo "  PASS  $*"; }
@@ -33,7 +33,7 @@ if ! docker image inspect "$IMG" >/dev/null 2>&1; then
   cat >"$d/Dockerfile" <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      systemd systemd-sysv iproute2 iptables iputils-ping ca-certificates jq curl >/dev/null \
+      systemd systemd-sysv systemd-resolved dnsmasq-base iproute2 iptables iputils-ping ca-certificates jq curl >/dev/null \
  && rm -rf /var/lib/apt/lists/* \
  && systemctl mask systemd-networkd-wait-online.service systemd-resolved.service getty@tty1.service \
       systemd-logind.service >/dev/null 2>&1; true
@@ -135,6 +135,19 @@ ok=""; for _ in $(seq 40); do on sd-join "su - alice -c 'pqmeshd status'" 2>/dev
 on sd-join "su - alice -c 'pqmeshd disconnect'" >/dev/null 2>&1; sleep 2
 on sd-join "su - alice -c 'pqmeshd status'" 2>/dev/null | grep -q DISCONNECTED && on sd-join "su - alice -c 'pqmeshd connect'" >/dev/null 2>&1 \
   && pass "sd-join: disconnect and connect as a normal user" || fail "sd-join: disconnect/connect as a normal user"
+
+echo "== split DNS through systemd-resolved"
+on sd-join 'systemctl unmask systemd-resolved >/dev/null 2>&1; systemctl start systemd-resolved'
+on sd-node "dnsmasq --listen-address=$N --bind-interfaces --no-resolv --no-hosts --address=/app.corp.test/10.99.0.7 --user=root"
+on sd-control "pqmesh-control acl --state /var/lib/pqmesh-control --src tag:server --dst tag:server >/dev/null &&
+               pqmesh-control dns --state /var/lib/pqmesh-control --domain corp.test --server $N >/dev/null"
+ok=""; for _ in $(seq 40); do on sd-join 'resolvectl domain pqmesh0 2>/dev/null' | grep -q '~corp.test' && { ok=1; break; }; sleep 1; done
+[ -n "$ok" ] && pass "sd-join: ~corp.test routed to $N on link pqmesh0" || fail "sd-join: resolved not configured: $(on sd-join 'resolvectl status pqmesh0 2>&1 | head -5')"
+ok=""; for _ in $(seq 30); do on sd-join 'resolvectl query app.corp.test 2>/dev/null' | grep -q 10.99.0.7 && { ok=1; break; }; sleep 1; done
+[ -n "$ok" ] && pass "sd-join: app.corp.test resolves through the mesh (10.99.0.7)" || fail "sd-join: app.corp.test did not resolve: $(on sd-join 'resolvectl query app.corp.test 2>&1 | tail -1')"
+on sd-join "pqmeshd disconnect" >/dev/null 2>&1; sleep 3
+on sd-join 'ip link show pqmesh0' >/dev/null 2>&1 && fail "sd-join: DNS link left behind after disconnect" || pass "sd-join: split DNS removed on disconnect"
+on sd-join "pqmeshd connect" >/dev/null 2>&1
 
 echo "== hardening as systemd applies it"
 for u in pqmesh-charon pqmeshd; do

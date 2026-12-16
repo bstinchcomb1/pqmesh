@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# After the files are in place: start the services, enrol if the package came
+# with a token or sign-in link (pqmesh-join.txt next to it), start the
+# menu-bar app for the person at the Mac.
+PKG_DIR=$(dirname "$1")
+mkdir -p /etc/pqmesh /var/log/pqmesh /usr/local/bin
+chmod 0700 /etc/pqmesh
+for b in pqmeshd pqverify; do ln -sf "/opt/pqmesh/bin/$b" "/usr/local/bin/$b"; done
+ln -sf /opt/pqmesh/bin/pqmesh-uninstall /usr/local/bin/pqmesh-uninstall
+launchctl bootstrap system /Library/LaunchDaemons/com.pqmesh.charon.plist
+launchctl bootstrap system /Library/LaunchDaemons/com.pqmesh.pqmeshd.plist
+if [ -f "$PKG_DIR/pqmesh-join.txt" ] && [ ! -f /etc/pqmesh/netmap.json ]; then
+  enrol=$(tr -d ' \r\n' < "$PKG_DIR/pqmesh-join.txt")
+  case "$enrol" in
+    pqml1.*) # a sign-in link: the menu-bar app opens the browser
+      umask 077; printf '%s\n' "$enrol" > /etc/pqmesh/login-link ;;
+    pqj1.*)
+      for _ in $(seq 30); do [ -f /var/run/pqmesh/localapi.json ] && break; sleep 1; done
+      /opt/pqmesh/bin/pqmeshd join "$enrol" || echo "pqmesh: enrolment failed; sign in from the menu bar" ;;
+  esac
+fi
+user=$(stat -f %Su /dev/console)
+if [ -n "$user" ] && [ "$user" != root ] && [ "$user" != loginwindow ]; then
+  uid=$(id -u "$user")
+  launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.pqmesh.menubar.plist 2>/dev/null ||
+    launchctl kickstart "gui/$uid/com.pqmesh.menubar" 2>/dev/null
+fi
+exit 0

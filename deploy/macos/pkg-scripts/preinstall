@@ -1,0 +1,6 @@
+#!/bin/sh
+# upgrade: stop a running pqmesh before the files are replaced
+launchctl bootout system/com.pqmesh.pqmeshd 2>/dev/null
+launchctl bootout system/com.pqmesh.charon 2>/dev/null
+pkill -x pqmesh 2>/dev/null
+exit 0

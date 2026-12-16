@@ -3,11 +3,12 @@ name: macos
 # The macOS client (experimental): OpenSSL + the FIPS provider, strongSwan
 # (userspace ESP on utun) and the Go binaries, built and smoke-tested on
 # Apple silicon.
-# macOS runners cost 10x Linux minutes on private repositories: run only for
-# release tags and by hand.
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  pull_request:
+    paths: ['cmd/**', 'internal/**', 'third_party/**', 'deploy/macos/**', '.github/workflows/macos.yml']
   workflow_dispatch:
 
 permissions:
@@ -92,15 +93,64 @@ jobs:
         run: |
           cat "$RUNNER_TEMP/charon.out" 2>/dev/null | tail -60 || true
           sudo tail -60 /var/log/pqmesh/charon.log 2>/dev/null || true
-      - name: package (experimental bundle)
+      - name: menu-bar app and installer package
+        run: scripts/build-macos-pkg.sh "0.1.0-dev.${{ github.run_number }}" "$RUNNER_TEMP/dist"
+      - name: install the package, enrol, check the client, uninstall
         run: |
-          D=$RUNNER_TEMP/pqmesh-macos-arm64
-          mkdir -p "$D"
-          cp -R /opt/pqmesh/openssl /opt/pqmesh/strongswan bin deploy/macos "$D/"
-          cp LICENSE NOTICE SOURCE-OFFER.md "$D/"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/pqmesh-macos-arm64-experimental.tar.gz" pqmesh-macos-arm64
+          fail() { echo "FAIL: $*"; exit 1; }
+          ok() { echo "PASS: $*"; }
+          sudo pkill -x charon || true; sleep 1
+          PKG=$(ls "$RUNNER_TEMP"/dist/*.pkg)
+          sudo installer -pkg "$PKG" -target /
+          for _ in $(seq 60); do [ -f /var/run/pqmesh/localapi.json ] && break; sleep 1; done
+          launchctl print system/com.pqmesh.charon | grep -q 'state = running' && ok "charon runs under launchd" || fail "charon not running"
+          launchctl print system/com.pqmesh.pqmeshd | grep -q 'state = running' && ok "agent runs under launchd" || fail "agent not running"
+          pqmeshd status | grep -q 'not enrolled' && ok "status without sudo (group admin): not enrolled" || fail "status as an admin user"
+          # a control node in a folder to enrol against: the bundle carries everything
+          S=$RUNNER_TEMP/ctl
+          bin/pqmesh-control init --state "$S" --name control --endpoint 192.0.2.1
+          sudo pqmeshd keygen --dir /etc/pqmesh --name mac-ci
+          sudo cat /etc/pqmesh/node.csr > "$RUNNER_TEMP/mac-ci.csr"
+          bin/pqmesh-control sign --state "$S" --csr "$RUNNER_TEMP/mac-ci.csr" --name mac-ci
+          bin/pqmeshd keygen --dir "$RUNNER_TEMP/peer" --name peer
+          bin/pqmesh-control sign --state "$S" --csr "$RUNNER_TEMP/peer/node.csr" --name peer --endpoint 192.0.2.9
+          bin/pqmesh-control acl --state "$S" --src '*' --dst '*'
+          PEER=$(jq -r .self.overlay_ip "$S/issued/peer.netmap.json")
+          bin/pqmesh-control dns --state "$S" --domain corp.test --server "$PEER"
+          bin/pqmesh-control netmap --state "$S" --node mac-ci > "$RUNNER_TEMP/mac-ci.json"
+          IP=$(jq -r .self.overlay_ip "$RUNNER_TEMP/mac-ci.json")
+          sudo cp "$RUNNER_TEMP/mac-ci.json" /etc/pqmesh/netmap.json
+          for _ in $(seq 30); do pqmeshd status | grep -q "^mac-ci" && break; sleep 1; done
+          pqmeshd status
+          pqmeshd status | grep -q "^mac-ci" && ok "the waiting agent picked up the enrolment" || fail "not enrolled after the bundle"
+          for _ in $(seq 15); do ifconfig lo0 | grep -q "inet $IP " && break; sleep 1; done
+          ifconfig lo0 | grep -q "inet $IP " && ok "overlay address $IP on lo0" || fail "no overlay address"
+          for _ in $(seq 15); do [ -f /etc/resolver/corp.test ] && break; sleep 1; done
+          grep -q "nameserver $PEER" /etc/resolver/corp.test && ok "split DNS: /etc/resolver/corp.test" || fail "no resolver file"
+          for _ in $(seq 15); do sudo pfctl -a com.apple/250.pqmesh -s rules 2>/dev/null | grep -q 'block drop in quick on en0' && break; sleep 1; done
+          sudo pfctl -a com.apple/250.pqmesh -s rules
+          sudo pfctl -a com.apple/250.pqmesh -s rules 2>/dev/null | grep -q 'block drop in quick on en0 inet from 100.96.0.0/12' \
+            && ok "pf anti-spoof rules loaded" || fail "no pf rules"
+          sudo pfctl -s info 2>/dev/null | grep -q 'Status: Enabled' && ok "pf enabled" || fail "pf disabled"
+          grep -q 'anti-spoof rule was missing' /var/log/pqmesh/pqmeshd.log && fail "pf rules reloaded on every check" || ok "pf rules stable"
+          pqmeshd disconnect && pqmeshd status | grep -q DISCONNECTED && ok "disconnect without sudo" || fail "disconnect"
+          sleep 2; [ ! -e /etc/resolver/corp.test ] && ok "split DNS removed while disconnected" || fail "resolver file left while disconnected"
+          pqmeshd connect && ok "connect without sudo" || fail "connect"
+          if pgrep -x pqmesh >/dev/null; then ok "menu-bar app running for the console user"; else echo "note: no console session on this runner: menu-bar app not started"; fi
+          sudo env PQMESH_OPENSSL=/opt/pqmesh/openssl pqverify --vici unix:///var/run/pqmesh/charon.vici | tee "$RUNNER_TEMP/pqverify-pkg.txt" || true
+          grep -qE 'PASS +fips-provider' "$RUNNER_TEMP/pqverify-pkg.txt" && ok "pqverify: FIPS provider" || fail "pqverify"
+          sudo pqmesh-uninstall --purge
+          launchctl print system/com.pqmesh.pqmeshd >/dev/null 2>&1 && fail "agent still loaded after uninstall"
+          pgrep -x charon >/dev/null && fail "charon still running after uninstall"
+          [ -n "$(sudo pfctl -a com.apple/250.pqmesh -s rules 2>/dev/null)" ] && fail "pf rules left after uninstall"
+          ifconfig lo0 | grep -q "inet $IP " && fail "overlay address left after uninstall"
+          [ -e /opt/pqmesh ] && fail "/opt/pqmesh left after uninstall"
+          ok "uninstall removed everything"
+      - name: agent log
+        if: always()
+        run: sudo tail -80 /var/log/pqmesh/pqmeshd.log 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         with:
-          name: pqmesh-macos-arm64
-          path: ${{ runner.temp }}/pqmesh-macos-arm64-experimental.tar.gz
+          name: pqmesh-macos-arm64-pkg
+          path: ${{ runner.temp }}/dist/*.pkg*
           retention-days: 14

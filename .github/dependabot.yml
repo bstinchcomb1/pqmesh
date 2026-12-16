@@ -3,15 +3,15 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     groups:
       actions:            # one PR (and one CI run) for all action updates
         patterns: ["*"]
   - package-ecosystem: docker
     directory: /deploy/docker
     schedule:
-      interval: monthly
+      interval: weekly
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly

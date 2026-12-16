@@ -1,11 +1,11 @@
 name: codeql
 
-# Heavy jobs cost many Actions minutes on a private repository, so they run
-# only by hand (Actions > Run workflow) or for a release tag; run the labs
-# locally instead (lab/README.md).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 4 * * 1'
   workflow_dispatch:
 
 permissions:

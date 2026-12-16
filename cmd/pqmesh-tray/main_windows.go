@@ -352,13 +352,13 @@ func (a *app) signIn() {
 	case join.IsLink(text):
 		link = text
 	case stored != "":
-		link = stored // baked in by the administrator's installer
+		link = "" // the agent's stored link (baked in by the installer)
 	default:
 		messageBox("Copy the join token or sign-in link your administrator sent you "+
 			"(it starts with pqj1. or pqml1.), then choose Sign in again.", mbInfo)
 		return
 	}
-	u, err := c.Login(ctx, link, name)
+	u, err := c.Login(ctx, link, name) // link "" = the stored one
 	if err != nil {
 		messageBox("Could not start the sign-in:\n\n"+err.Error(), mbWarn)
 		return

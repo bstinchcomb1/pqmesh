@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -37,7 +38,14 @@ type Server struct {
 // New starts a fake server on a temporary unix socket.
 func New(t *testing.T) *Server {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "charon.vici")
+	// a short directory: macOS limits Unix socket paths to 104 bytes, and
+	// t.TempDir() includes the (long) test name
+	dir, err := os.MkdirTemp("", "vici")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	p := filepath.Join(dir, "charon.vici")
 	ln, err := net.Listen("unix", p)
 	if err != nil {
 		t.Fatal(err)

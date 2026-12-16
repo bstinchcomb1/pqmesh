@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- the pqmesh menu-bar app, for every person who signs in at the Mac -->
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>com.pqmesh.menubar</string>
+	<key>ProgramArguments</key>
+	<array><string>/Applications/pqmesh.app/Contents/MacOS/pqmesh</string></array>
+	<key>LimitLoadToSessionType</key><string>Aqua</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><false/>
+	<key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>

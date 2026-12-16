@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- strongSwan charon for pqmesh: IKEv2 with ML-KEM-1024 and ML-DSA-87, ESP in userspace (utun) -->
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>com.pqmesh.charon</string>
+	<key>ProgramArguments</key>
+	<array><string>/opt/pqmesh/libexec/charon-launch</string></array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>ThrottleInterval</key><integer>5</integer>
+	<key>StandardOutPath</key><string>/var/log/pqmesh/charon.out</string>
+	<key>StandardErrorPath</key><string>/var/log/pqmesh/charon.out</string>
+</dict>
+</plist>

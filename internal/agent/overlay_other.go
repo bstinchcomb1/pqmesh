@@ -49,5 +49,7 @@ func EnsureOverlay(m *netmap.NetMap) error {
 			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
 		}
 	}
-	return nil
+	// split DNS follows the netmap (and goes away on disconnect, which
+	// passes a netmap without DNS)
+	return ensureDNS(m)
 }

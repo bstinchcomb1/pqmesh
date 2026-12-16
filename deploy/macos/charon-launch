@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# launchd starts charon through this: the FIPS provider's self-tests and
+# integrity check run on this Mac first, as its security policy requires.
+set -e
+O=/opt/pqmesh/openssl
+mkdir -p /var/run/pqmesh /var/log/pqmesh
+# 0751: the menu-bar app (group admin) reaches the agent's token in here;
+# charon's VICI socket has no access for others
+chmod 0751 /var/run/pqmesh
+OPENSSL_CONF=/dev/null "$O/bin/openssl" fipsinstall -module "$O/lib/ossl-modules/fips.dylib" \
+    -out "$O/ssl/fipsmodule.cnf" -self_test_onload >/dev/null
+OPENSSL_CONF="$O/ssl/openssl.cnf"
+STRONGSWAN_CONF=/opt/pqmesh/strongswan/etc/strongswan.conf
+export OPENSSL_CONF STRONGSWAN_CONF
+exec /opt/pqmesh/strongswan/libexec/ipsec/charon
