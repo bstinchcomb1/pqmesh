@@ -1,0 +1,92 @@
+From: pqmesh
+Subject: kernel-iph: follow address changes, not only interface changes
+
+An address added to an interface that is already up (the pqmesh adapter,
+whose overlay address the agent assigns after charon-svc has started)
+fires no NotifyIpInterfaceChange() event, so charon never learns it: the
+traffic selector has no local address and the tunnel policy does not
+reach WFP until charon-svc restarts.
+---
+diff --git a/src/libcharon/plugins/kernel_iph/kernel_iph_net.c b/src/libcharon/plugins/kernel_iph/kernel_iph_net.c
+index 52b231d..eb798c9 100644
+--- a/src/libcharon/plugins/kernel_iph/kernel_iph_net.c
++++ b/src/libcharon/plugins/kernel_iph/kernel_iph_net.c
+@@ -51,6 +51,11 @@ struct private_kernel_iph_net_t {
+ 	 */
+ 	HANDLE changes;
+ 
++	/**
++	 * NotifyUnicastIpAddressChange() handle
++	 */
++	HANDLE addr_changes;
++
+ 	/**
+ 	 * EnableRouter() OVERLAPPED
+ 	 */
+@@ -402,6 +407,39 @@ static void WINAPI change_interface(void *user, PMIB_IPINTERFACE_ROW row_badal,
+ 	}
+ }
+ 
++/**
++ * NotifyUnicastIpAddressChange() callback: an address added to (or removed
++ * from) an interface that is already up changes no interface parameter, so
++ * NotifyIpInterfaceChange() stays silent and the address would stay unknown
++ * until a restart. Re-read the addresses of all interfaces (the row is not
++ * used: MinGW's MIB_UNICASTIPADDRESS_ROW layout cannot be trusted either).
++ */
++static void WINAPI change_address(void *user, void *row,
++								  MIB_NOTIFICATION_TYPE type)
++{
++	private_kernel_iph_net_t *this = user;
++	IP_ADAPTER_ADDRESSES addrs[64], *current;
++	ULONG res, size = sizeof(addrs);
++
++	if (type == MibInitialNotification)
++	{
++		return;
++	}
++	res = GetAdaptersAddresses(AF_UNSPEC,
++					GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
++					GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME,
++					NULL, addrs, &size);
++	if (res != NO_ERROR)
++	{
++		DBG1(DBG_KNL, "getting IPH adapter addresses failed: 0x%08lx", res);
++		return;
++	}
++	for (current = addrs; current; current = current->Next)
++	{
++		update_interface(this, current);
++	}
++}
++
+ /**
+  * Get an iface entry for a local address, does no locking
+  */
+@@ -721,6 +759,10 @@ METHOD(kernel_net_t, del_route, status_t,
+ METHOD(kernel_net_t, destroy, void,
+ 	private_kernel_iph_net_t *this)
+ {
++	if (this->addr_changes)
++	{
++		CancelMibChangeNotify2(this->addr_changes);
++	}
+ 	if (this->changes)
+ 	{
+ 		CancelMibChangeNotify2(this->changes);
+@@ -770,6 +812,15 @@ kernel_iph_net_t *kernel_iph_net_create()
+ 		destroy(this);
+ 		return NULL;
+ 	}
++	res = NotifyUnicastIpAddressChange(AF_UNSPEC, (void*)change_address,
++									   this, FALSE, &this->addr_changes);
++	if (res != NO_ERROR)
++	{
++		DBG1(DBG_KNL, "registering for IPH address changes failed: 0x%08lx",
++			 res);
++		destroy(this);
++		return NULL;
++	}
+ 
+ 	return &this->public;
+ }
