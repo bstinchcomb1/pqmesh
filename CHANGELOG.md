@@ -32,6 +32,11 @@ First public preview.
   switch, Sign in from the clipboard) that needs no elevation.
 
 ### Fixed
+- Windows: tunnels stopped passing traffic after the first hourly rekey (WFP refuses a
+  second SA for the same tunnel); they now re-authenticate every 35-45 minutes instead.
+- Windows: a tunnel could come up without its policy reaching Windows (traffic dropped,
+  fail closed) when the overlay address was assigned after charon-svc started; strongSwan
+  now follows address changes (patch 0004).
 - `lab/sso-interop.sh` stops the servers it starts (the libipsec CI job hung for hours
   after every check had passed); CI jobs and long steps have timeouts.
 - At boot, `pqmeshd up` waits for charon's VICI socket (up to 5 minutes) and

@@ -132,6 +132,21 @@ adapter, routes and the tunnel, and writes `C:\pqmesh\log\test.log`.
   networks you do not trust; replacing this is on the list before Windows leaves
   experimental.
 
+## Key renewal
+
+Windows' kernel IPsec cannot hold two SAs for the same tunnel at once, which an
+ordinary rekey needs. So on Windows each tunnel re-authenticates instead: every 35 to
+45 minutes the old SAs are removed and new ones negotiated (new ML-KEM-1024 keys, a
+gap of well under a second).
+
+## Overlay address
+
+The agent assigns the overlay address to the "pqmesh" adapter after charon-svc has
+started. Upstream strongSwan only follows interface changes on Windows, so it would not
+see that address until a restart, and the tunnel policy would never reach Windows (the
+tunnel looks up, but nothing is encrypted and the pqmesh adapter drops the traffic:
+fail closed). Patch 0004 makes it follow address changes too.
+
 ## Not done yet
 
 * Code signing (the installer and programs are unsigned in this preview).

@@ -189,6 +189,16 @@ func TestNoTrap(t *testing.T) {
 	if ch.Str("start_action") != "none" || ch.Str("dpd_action") != "restart" || ch.Str("close_action") != "start" {
 		t.Fatalf("kept-up child: start=%s dpd=%s close=%s", ch.Str("start_action"), ch.Str("dpd_action"), ch.Str("close_action"))
 	}
+	// WFP cannot hold two SAs for one tunnel: no CHILD rekey, reauth instead
+	if ch.Str("rekey_time") != "0" || ch.Str("rekey_packets") != "0" || ch.Str("life_time") != "2h" {
+		t.Fatalf("NoTrap child rekeys: rekey_time=%s rekey_packets=%s life_time=%s", ch.Str("rekey_time"), ch.Str("rekey_packets"), ch.Str("life_time"))
+	}
+	if c := Conn(m, b, o); c.Str("reauth_time") != "45m" || c.Str("rekey_time") != "0" {
+		t.Fatalf("NoTrap IKE: reauth_time=%s rekey_time=%s", c.Str("reauth_time"), c.Str("rekey_time"))
+	}
+	if Conn(m, b, Options{}).Sub("children").Sub("mesh").Str("rekey_time") != "1h" {
+		t.Fatal("Linux children must still rekey hourly")
+	}
 	ch = Conn(m, ctl, o).Sub("children").Sub("mesh")
 	if ch.Str("start_action") != "none" || ch.Str("dpd_action") != "clear" || ch.Str("close_action") != "none" {
 		t.Fatalf("dial-in child: start=%s dpd=%s close=%s", ch.Str("start_action"), ch.Str("dpd_action"), ch.Str("close_action"))
