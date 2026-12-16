@@ -154,7 +154,8 @@ There are two data planes ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | Every environment variable, flag, stored setting and file path |
 | [KUBERNETES.md](docs/KUBERNETES.md) | The control server on Kubernetes (StatefulSet, load balancer, admin password) |
 | [ROUTES.md](docs/ROUTES.md) | Subnet routers and split DNS: internal web apps with their own certificates |
-| [WINDOWS.md](docs/WINDOWS.md) | The experimental Windows client |
+| [WINDOWS.md](docs/WINDOWS.md) | The Windows client: installer, tray app, what it changes |
+| [MACOS.md](docs/MACOS.md) | The macOS client: package, menu-bar app, what it changes |
 | [OPERATIONS.md](docs/OPERATIONS.md) | Users, groups, ACLs, scripting, web UI, removing nodes, CA key, monitoring, upgrades, troubleshooting |
 | [SSO.md](docs/SSO.md) | SAML 2.0 (Shibboleth) and OpenID Connect sign-in for administrators |
 | [VALIDATION.md](docs/VALIDATION.md) | Running every check, including the multi-hour soak |

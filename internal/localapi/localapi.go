@@ -38,6 +38,9 @@ const DefaultAddr = "127.0.0.1:41112"
 
 // DefaultTokenFile is where the agent writes the address and token.
 func DefaultTokenFile() string {
+	if p := os.Getenv("PQMESH_LOCALAPI_TOKEN"); p != "" { // tests, unusual layouts
+		return p
+	}
 	switch runtime.GOOS {
 	case "windows":
 		pd := os.Getenv("ProgramData")

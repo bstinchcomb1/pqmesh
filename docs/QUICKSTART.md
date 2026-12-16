@@ -69,13 +69,21 @@ docker run -d --name pqmesh --restart unless-stopped --network host \
     ghcr.io/bstinchcomb1/pqmesh:0.1.0-preview.1
 ```
 
-**Linux, native** (from the release tarball; see [INSTALL.md](INSTALL.md)):
+**Linux desktops and servers** (Ubuntu 24.04+, Debian 13, Fedora 40+): install the
+package from the release, then join. The device is named after the host (`--name` to
+choose); desktops get a tray icon (on GNOME, with the AppIndicator extension).
 
 ```bash
-sudo ./install.sh
-sudo pqmeshd join '<token>' --dir /etc/pqmesh   # named after the host; --name to choose
-sudo systemctl start pqmesh-charon pqmeshd
+sudo apt install ./pqmesh_<version>_amd64.deb      # or: sudo dnf install ./pqmesh-<version>.x86_64.rpm
+sudo pqmeshd join '<token>'                         # or: pqmeshd login '<sign-in link>'
+pqmeshd status
 ```
+
+Other distributions: the tarball's `sudo ./install.sh` does the same ([INSTALL.md](INSTALL.md)).
+
+**macOS** (Apple silicon, preview): open `pqmesh-<version>-macos-arm64.pkg`, then copy the
+token or link, click the light in the menu bar and choose **Sign in (paste from
+clipboard)**. See [MACOS.md](MACOS.md).
 
 **Windows 10/11** (preview): run `pqmesh-<version>-windows-x64-setup.exe` from the
 release. Then copy the token (or the sign-in link), click the pqmesh icon in the

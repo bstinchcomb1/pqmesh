@@ -18,12 +18,15 @@ WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 tar -xzf "$TGZ" -C "$WORK"
 SRC=$WORK/$base
 R=$WORK/root
-mkdir -p "$R/usr/lib/systemd/system" "$R/usr/bin" "$R/usr/share/man/man7" "$R/usr/share/man/man8" "$R/etc/pqmesh" "$R/usr/share/doc/pqmesh"
+mkdir -p "$R/usr/lib/systemd/system" "$R/usr/bin" "$R/usr/share/man/man7" "$R/usr/share/man/man8" "$R/etc/pqmesh" "$R/usr/share/doc/pqmesh" \
+         "$R/etc/xdg/autostart" "$R/usr/share/applications"
 cp -a "$SRC/opt" "$R/"
 install -m 0644 "$SRC"/lib/systemd/system/* "$R/usr/lib/systemd/system/"
 install -m 0644 "$R"/opt/pqmesh/share/man/man7/*.7 "$R/usr/share/man/man7/"
 install -m 0644 "$R"/opt/pqmesh/share/man/man8/*.8 "$R/usr/share/man/man8/"
-for b in pqmeshd pqmesh-control pqverify; do ln -s "/opt/pqmesh/bin/$b" "$R/usr/bin/$b"; done
+for b in pqmeshd pqmesh-control pqverify pqmesh-tray; do ln -s "/opt/pqmesh/bin/$b" "$R/usr/bin/$b"; done
+install -m 0644 "$R/opt/pqmesh/share/applications/pqmesh-tray.desktop" "$R/etc/xdg/autostart/"
+install -m 0644 "$R/opt/pqmesh/share/applications/pqmesh-tray.desktop" "$R/usr/share/applications/"
 ln -s /opt/pqmesh/strongswan/sbin/swanctl "$R/usr/bin/pqmesh-swanctl"
 for f in LICENSE NOTICE SOURCE-OFFER.md README.md; do install -m 0644 "$SRC/$f" "$R/usr/share/doc/pqmesh/"; done
 sed -e "s|@KERNEL@|kernel-libipsec kernel-netlink|" -e "s|@PORT@|500|" -e "s|@PORT_NATT@|4500|" \
@@ -61,7 +64,7 @@ Description: post-quantum mesh VPN (CNSA 2.0, FIPS 140-3 provider)
  the OpenSSL FIPS provider. This package is the device client: after
  installing, run "sudo pqmeshd join <token>".
 CTL
-echo /etc/pqmesh/strongswan.conf > "$D/DEBIAN/conffiles"
+printf '/etc/pqmesh/strongswan.conf\n/etc/xdg/autostart/pqmesh-tray.desktop\n' > "$D/DEBIAN/conffiles"
 printf '#!/bin/sh\nset -e\n[ "$1" = configure ] || exit 0\n%s\n' "$POSTINST" > "$D/DEBIAN/postinst"
 printf '#!/bin/sh\n[ "$1" = remove ] || [ "$1" = purge ] || exit 0\n%s\nexit 0\n' "$PRERM" > "$D/DEBIAN/prerm"
 printf '#!/bin/sh\n[ "$1" = purge ] && rm -rf /etc/pqmesh /opt/pqmesh/openssl/ssl/fipsmodule.cnf\nexit 0\n' > "$D/DEBIAN/postrm"
@@ -111,6 +114,9 @@ fi
 /usr/bin/pqmesh-control
 /usr/bin/pqverify
 /usr/bin/pqmesh-swanctl
+/usr/bin/pqmesh-tray
+/usr/share/applications/pqmesh-tray.desktop
+%config(noreplace) /etc/xdg/autostart/pqmesh-tray.desktop
 /usr/share/man/man7/*
 /usr/share/man/man8/*
 %doc /usr/share/doc/pqmesh

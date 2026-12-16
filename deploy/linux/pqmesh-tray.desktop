@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=pqmesh
+GenericName=VPN status
+Comment=Post-quantum mesh VPN: status, connect and disconnect, sign in
+Exec=/opt/pqmesh/bin/pqmesh-tray
+Icon=network-vpn
+Terminal=false
+Categories=Network;
+Keywords=vpn;mesh;pqmesh;
+X-GNOME-Autostart-enabled=true

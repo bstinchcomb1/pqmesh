@@ -2,12 +2,12 @@
 
 | Platform | IKE daemon | ESP data plane | Overlay IP | Status |
 |---|---|---|---|---|
-| Linux (server) | charon | kernel XFRM *or* libipsec/TUN | `lo` /32 | **Working** (lab) |
+| Linux (servers, desktops) | charon | kernel XFRM *or* libipsec/TUN | `lo` /32 | **Working**: `.deb`, `.rpm`, tarball; systemd; tray app; split DNS through systemd-resolved |
 | Docker (any Linux host) | charon in the container | libipsec/TUN (default) | host `lo` /32 (host networking) | **Working**: amd64 image built and run through the Docker Opengear simulator; arm64/arm/v7 images are built by CI |
 | Opengear OM1200/OM2200 (x86_64) | Docker `linux/amd64` | libipsec/TUN | as Docker | Ready to try on hardware |
 | Opengear CM8100 (ARMv7) | Docker `linux/arm/v7` (native) | libipsec/TUN | as Docker | Ready to try on hardware |
-| macOS | charon (kernel-pfroute + kernel-libipsec, utun) | libipsec | `lo0` alias | **Planned (M4)** |
-| Windows | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | TBD | **Experimental**: builds, first hardware test in progress (docs/WINDOWS.md) |
+| macOS (Apple silicon) | charon (kernel-pfroute + kernel-libipsec, utun) | libipsec | `lo0` alias | **Preview**: `.pkg`, launchd, menu-bar app, pf anti-spoof, `/etc/resolver` split DNS ([MACOS.md](MACOS.md)) |
+| Windows 10/11 | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | "pqmesh" loopback adapter | **Preview**: installer, services, tray app, NRPT split DNS ([WINDOWS.md](WINDOWS.md)) |
 
 The OpenSSL FIPS provider's own tested OEs include Ubuntu 24.04, Windows 10 / Server 2025
 and macOS 15.5. That makes the macOS and Windows ports a good fit for the FIPS story.
@@ -101,16 +101,14 @@ CM8100 with real ARMv7 binaries), the built-in IPsec holding 500/4500, firewall
 reloads, cellular failover and spoofing. It runs as a netns lab, or as a Docker Compose
 stack built from the production image.
 
-## macOS (M4)
+## macOS
 
-* Build charon with `--enable-kernel-pfroute --enable-kernel-libipsec --disable-kernel-netlink`
-  (the build script already does this on Darwin). It uses a `utun` device.
-* Ship as a launchd daemon plus a notarized installer. A NetworkExtension
-  (`NEPacketTunnelProvider`) wrapper would come later.
-* The overlay IP goes on as a `lo0` alias (implemented in `agent.EnsureOverlayIP`).
-* Anti-spoof uses `pf`: block overlay-sourced packets that do not arrive on the `utun`.
+Built and tested in CI on Apple silicon; see [MACOS.md](MACOS.md). charon uses
+kernel-pfroute and kernel-libipsec on a `utun` device; the overlay address is a `lo0`
+alias; pf drops overlay-sourced packets arriving outside the tunnel. A NetworkExtension
+(`NEPacketTunnelProvider`) build, and signing and notarization, are later steps.
 
-## Windows (M5)
+## Windows
 
 Option A is built (see [WINDOWS.md](WINDOWS.md)); option B stays on the roadmap.
 

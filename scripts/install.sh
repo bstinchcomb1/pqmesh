@@ -73,6 +73,11 @@ sed -e "s|@KERNEL@|$KERNEL|" -e "s|@PORT@|$IKE_PORT|" -e "s|@PORT_NATT@|$NATT_PO
     -e "s|@RUNDIR@|/run/pqmesh|" -e "s|@RTABLE@|220|" -e "s|@MTU@|$MTU|" -e "s|@MSS@|$((MTU - 40))|" \
     /opt/pqmesh/strongswan.conf.in >/etc/pqmesh/strongswan.conf
 
+echo ">>> tray app (starts in desktop sessions; nothing on servers)"
+install -d /etc/xdg/autostart /usr/share/applications
+install -m 0644 /opt/pqmesh/share/applications/pqmesh-tray.desktop /etc/xdg/autostart/
+install -m 0644 /opt/pqmesh/share/applications/pqmesh-tray.desktop /usr/share/applications/
+
 echo ">>> man pages"
 for sec in 7 8; do
   install -d "/usr/local/share/man/man$sec"

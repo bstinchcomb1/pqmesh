@@ -78,6 +78,7 @@ argument picks the mode: `node` (default), `control`, `keygen`, `verify`,
 | `PQMESH_ADMIN_PASSWORD`, `PQMESH_ADMIN_PASSWORD_FILE`, `PQMESH_ADMIN_USER`, `PQMESH_ADMIN_LISTEN` | `pqmesh-control serve` | As in the container table. `serve` clears `PQMESH_ADMIN_PASSWORD` from its own environment after reading it, so the `openssl` processes it starts never see it. |
 | `PQMESH_JOIN_LISTEN` | `pqmesh-control serve` | Join listener address. Same as `--join-listen`. |
 | `PQMESH_JOIN_TOKEN` | `pqmeshd join` | The join token, when it is not given as an argument or with `--token-file` (keeps it out of the process list). |
+| `PQMESH_LOCALAPI_TOKEN` | `pqmeshd`, the tray apps | Path of the local API token file, instead of the platform default (tests, unusual layouts). |
 
 ## Command-line flags
 
@@ -164,8 +165,11 @@ through its netmap. Nothing on the devices needs editing.
 | Device state (`--dir`) | `/etc/pqmesh` (container: `/var/lib/pqmesh`) | `/etc/pqmesh` | `C:\pqmesh\etc` |
 | charon socket | `/run/pqmesh/charon.vici` | `/var/run/pqmesh/charon.vici` | `tcp://127.0.0.1:4502` |
 | Local API token | `/run/pqmesh/localapi.json` (group `pqmesh`) | `/var/run/pqmesh/localapi.json` (group `admin`) | `C:\ProgramData\pqmesh\localapi.json` |
-| strongSwan configuration | `deploy/strongswan/strongswan.conf` (container: rendered at start) | `deploy/macos/strongswan.conf` | `C:\pqmesh\strongswan\strongswan.conf` |
+| strongSwan configuration | `/etc/pqmesh/strongswan.conf` (container: rendered at start) | `/opt/pqmesh/strongswan/etc/strongswan.conf` | `C:\pqmesh\strongswan\strongswan.conf` |
 | Logs | journald / container stdout | `/var/log/pqmesh/` | `C:\pqmesh\log\` |
+| Services | `pqmesh-charon.service`, `pqmeshd.service` (systemd) | `com.pqmesh.charon`, `com.pqmesh.pqmeshd` (launchd) | `pqmesh-charon`, `pqmesh` (Windows services) |
+| Tray / menu-bar app | `/opt/pqmesh/bin/pqmesh-tray`, autostart `/etc/xdg/autostart/pqmesh-tray.desktop` | `/Applications/pqmesh.app` (LaunchAgent `com.pqmesh.menubar`) | `C:\pqmesh\bin\pqmesh-tray.exe` (Run key) |
+| Split DNS | systemd-resolved, link `pqmesh0` | `/etc/resolver/<domain>` | NRPT rules (comment `pqmesh`) |
 
 In the control state directory: `state.json` (the directory, rules and
 netmap version; changed only through `pqmesh-control`), `ca.key` and

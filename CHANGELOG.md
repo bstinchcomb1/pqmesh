@@ -20,6 +20,12 @@ First public preview.
 - `pqmesh-control device --endpoint`; the image re-applies `PQMESH_CONTROL_ENDPOINT` on
   every start. The control state directory is a declared volume.
 - docs/CONFIGURATION.md: every environment variable, flag, stored setting and path.
+- Linux client: `.deb` and `.rpm` packages (tested on Ubuntu 24.04 and Fedora 41), a tray
+  app (StatusNotifierItem over D-Bus, no dependencies), split DNS through systemd-resolved,
+  one-step `sudo pqmeshd join`, `pqmeshd status` without sudo for group `pqmesh`.
+- macOS client (Apple silicon): a `.pkg` that asks nothing, launchd services, a menu-bar
+  app, pf anti-spoof rules, split DNS through `/etc/resolver`, `pqmesh-uninstall`; built,
+  installed and checked in CI.
 - Windows client: an installer that asks nothing (`setup.exe`, optional `/JOIN=` token or
   sign-in link, `/S`), `pqmesh` and `pqmesh-charon` services that start at boot and restart
   on failure, `pqmeshd install`/`uninstall`, and a tray app (status light, Connected
