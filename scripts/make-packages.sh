@@ -87,7 +87,11 @@ BuildArch:      $RPM_ARCH
 # prebuilt; the FIPS provider must stay byte-for-byte as built (its
 # integrity check), so nothing is stripped or rewritten
 AutoReqProv:    no
-Requires:       /usr/sbin/ip, /usr/sbin/iptables, glibc >= 2.39
+Requires:       /usr/sbin/ip, glibc >= 2.39
+# the nftables-backed iptables: the legacy one needs kernel modules a
+# container can't load (a plain file dependency picks iptables-legacy on Fedora)
+Requires:       (iptables-nft or /usr/sbin/iptables)
+Recommends:     iptables-nft
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none

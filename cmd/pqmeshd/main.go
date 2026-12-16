@@ -518,6 +518,23 @@ func healLoop(ctx context.Context, d *daemon, every time.Duration, antispoof str
 	a := d.a
 	t := time.NewTicker(every)
 	defer t.Stop()
+	// A problem that persists is logged once, again if it changes, and when
+	// it goes away, rather than every heal interval.
+	problems := map[string]string{}
+	failed := func(what string, err error) bool {
+		if err == nil {
+			if _, ok := problems[what]; ok {
+				delete(problems, what)
+				log.Info(what + ": fixed")
+			}
+			return false
+		}
+		if problems[what] != err.Error() {
+			problems[what] = err.Error()
+			log.Error(what, "err", err)
+		}
+		return true
+	}
 	for first := true; ; first = false {
 		if !first { // the first pass runs at once: anti-spoof rule, kept-up tunnels
 			select {
@@ -530,34 +547,27 @@ func healLoop(ctx context.Context, d *daemon, every time.Duration, antispoof str
 			continue // disconnected by the user: restore nothing
 		}
 		m := d.netmap()
-		if miss, err := a.Missing(m); err != nil {
-			log.Warn("check charon", "err", err)
-		} else if len(miss) > 0 {
+		if miss, err := a.Missing(m); !failed("check charon", err) && len(miss) > 0 {
 			log.Warn("charon is missing connections; re-applying", "missing", miss)
 			if err := a.Apply(m); err != nil {
 				log.Error("re-apply", "err", err)
 			}
 		}
-		if started, err := a.EnsureUp(m); err != nil {
-			log.Warn("keep-up", "err", err)
-		} else if len(started) > 0 {
+		if started, err := a.EnsureUp(m); !failed("keep-up", err) && len(started) > 0 {
 			log.Info("dialling always-on tunnels", "conns", started)
 		}
-		if err := agent.EnsureOverlay(m); err != nil {
-			log.Error("overlay address/routes", "err", err)
-		}
-		if changed, err := agent.EnsureRouter(m); err != nil {
-			log.Error("subnet router", "err", err)
-		} else if changed {
+		failed("overlay address/routes", agent.EnsureOverlay(m))
+		if changed, err := agent.EnsureRouter(m); !failed("subnet router", err) && changed {
 			log.Info("subnet router: forwarding and masquerading updated", "routes", fmt.Sprint(m.Self.Routes))
 		}
 		if antispoof == "auto" {
 			if lib, err := a.UsesLibipsec(); err == nil && lib {
-				if added, err := agent.EnsureAntiSpoof(m.OverlayCIDR); err != nil {
-					log.Error("anti-spoof rule", "err", err)
-				} else if added && first {
+				added, err := agent.EnsureAntiSpoof(m.OverlayCIDR)
+				switch {
+				case failed("anti-spoof rule", err):
+				case added && first:
 					log.Info("anti-spoof rule installed", "overlay", m.OverlayCIDR.String())
-				} else if added {
+				case added:
 					log.Warn("anti-spoof rule was missing (firewall reload?); reinstalled", "overlay", m.OverlayCIDR.String())
 				}
 			}

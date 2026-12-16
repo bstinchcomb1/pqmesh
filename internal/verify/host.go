@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/bstinchcomb1/pqmesh/internal/cnsa2"
+	"github.com/bstinchcomb1/pqmesh/internal/iptables"
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 )
 
@@ -160,11 +161,12 @@ func CheckAntiSpoof(r *Report, libipsec bool, overlay string) {
 		r.add(L, "plaintext-bypass", Info, "kernel XFRM data plane: inbound policies enforce ESP (see live/xfrm)")
 		return
 	}
-	if out, err := exec.Command("iptables", "-t", "raw", "-S", "PREROUTING").Output(); err == nil {
+	ipt, iptErr := iptables.For("raw")
+	if out, err := exec.Command(ipt, "-t", "raw", "-S", "PREROUTING").Output(); iptErr == nil && err == nil {
 		want := fmt.Sprintf("-A PREROUTING -s %s ! -i ipsec0 -m addrtype ! --src-type LOCAL -j DROP", overlay)
 		for _, ln := range strings.Split(string(out), "\n") {
 			if strings.TrimSpace(ln) == want {
-				r.add(L, "plaintext-bypass", Pass, "iptables raw rule drops %s-sourced packets not arriving on ipsec0", overlay)
+				r.add(L, "plaintext-bypass", Pass, "%s raw rule drops %s-sourced packets not arriving on ipsec0", ipt, overlay)
 				return
 			}
 		}
@@ -195,7 +197,11 @@ func CheckAntiSpoof(r *Report, libipsec bool, overlay string) {
 	if len(loose) == 0 {
 		r.add(L, "plaintext-bypass", Pass, "strict rp_filter on every underlay interface")
 	} else {
-		r.add(L, "plaintext-bypass", Fail, "rp_filter not strict (%s): with userspace ESP a spoofed plaintext packet could claim an overlay source address", strings.Join(loose, ", "))
+		why := "the anti-spoof rule is missing"
+		if iptErr != nil {
+			why = iptErr.Error()
+		}
+		r.add(L, "plaintext-bypass", Fail, "no anti-spoof rule (%s) and rp_filter not strict (%s): with userspace ESP a spoofed plaintext packet could claim an overlay source address", why, strings.Join(loose, ", "))
 	}
 }
 

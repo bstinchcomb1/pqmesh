@@ -32,6 +32,12 @@ First public preview.
   switch, Sign in from the clipboard) that needs no elevation.
 
 ### Fixed
+- Linux: the anti-spoofing rule was never installed where the default `iptables` is the
+  legacy one and its `raw` table can't be loaded (seen on Fedora in a container): pqmeshd
+  logged an error every 2 s and pqverify failed `plaintext-bypass`. pqmeshd, the subnet
+  router and pqverify now use the first of `iptables`, `iptables-nft`, `iptables-legacy`
+  that works, and the `.rpm` prefers `iptables-nft`. A problem the heal loop can't fix is
+  logged once, when it changes and when it clears, not every interval.
 - Windows: tunnels stopped passing traffic after the first hourly rekey (WFP refuses a
   second SA for the same tunnel); they now re-authenticate every 35-45 minutes instead.
 - Windows: a tunnel could come up without its policy reaching Windows (traffic dropped,

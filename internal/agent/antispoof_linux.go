@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"os/exec"
 	"strings"
+
+	"github.com/bstinchcomb1/pqmesh/internal/iptables"
 )
 
 // AntiSpoofRule is the iptables raw-table rule that makes overlay source
@@ -28,14 +30,18 @@ func EnsureAntiSpoof(overlay netip.Prefix) (bool, error) {
 	if !overlay.IsValid() {
 		return false, fmt.Errorf("netmap has no overlay CIDR")
 	}
+	ipt, err := iptables.For("raw")
+	if err != nil {
+		return false, fmt.Errorf("%v: install the nftables-backed iptables (Fedora/RHEL: dnf install iptables-nft) or load the iptable_raw kernel module", err)
+	}
 	rule := AntiSpoofRule(overlay)
 	check := append([]string{"-t", "raw", "-C", "PREROUTING"}, rule...)
-	if err := exec.Command("iptables", check...).Run(); err == nil {
+	if err := exec.Command(ipt, check...).Run(); err == nil {
 		return false, nil
 	}
 	add := append([]string{"-t", "raw", "-I", "PREROUTING", "1"}, rule...)
-	if out, err := exec.Command("iptables", add...).CombinedOutput(); err != nil {
-		return false, fmt.Errorf("iptables %s: %v: %s", strings.Join(add, " "), err, out)
+	if out, err := exec.Command(ipt, add...).CombinedOutput(); err != nil {
+		return false, fmt.Errorf("%s %s: %v: %s", ipt, strings.Join(add, " "), err, out)
 	}
 	return true, nil
 }

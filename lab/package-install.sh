@@ -43,6 +43,9 @@ run_one() { # name image setup install remove pkgfile
   on "su - bob -c 'pqmeshd status'" 2>&1 | grep -q 'not enrolled' && pass "$name: pqmeshd status as a normal user" \
     || fail "$name: status as bob: $(on "su - bob -c 'pqmeshd status'" 2>&1 | head -2 | tr '\n' ' ')"
   on 'pqverify --no-host >/dev/null 2>&1; pqmeshd version' >/dev/null && pass "$name: programs on PATH" || fail "$name: programs not on PATH"
+  # the anti-spoof rule's raw table: the legacy iptables needs kernel modules
+  # a container may not be able to load
+  on 'command -v iptables-nft' >/dev/null && pass "$name: nftables-backed iptables installed" || fail "$name: no iptables-nft (only $(on 'iptables -V' 2>&1))"
   on "$remove" >/dev/null 2>&1
   if [ "$(on 'systemctl is-active pqmesh-charon pqmeshd' 2>/dev/null | sort -u)" != active ] && ! on 'test -e /usr/bin/pqmeshd'; then
     pass "$name: removal stops the services and removes the programs"; else fail "$name: removal left pqmesh running or installed"; fi
