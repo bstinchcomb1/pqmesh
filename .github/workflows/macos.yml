@@ -4,9 +4,9 @@ name: macos
 # (userspace ESP on utun) and the Go binaries, built and smoke-tested on
 # Apple silicon.
 on:
+  workflow_call:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     paths: ['cmd/**', 'internal/**', 'third_party/**', 'deploy/macos/**', '.github/workflows/macos.yml']
   workflow_dispatch:
@@ -94,7 +94,9 @@ jobs:
           cat "$RUNNER_TEMP/charon.out" 2>/dev/null | tail -60 || true
           sudo tail -60 /var/log/pqmesh/charon.log 2>/dev/null || true
       - name: menu-bar app and installer package
-        run: scripts/build-macos-pkg.sh "0.1.0-dev.${{ github.run_number }}" "$RUNNER_TEMP/dist"
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then v=$GITHUB_REF_NAME; else v=0.1.0-dev.${{ github.run_number }}; fi
+          scripts/build-macos-pkg.sh "$v" "$RUNNER_TEMP/dist"
       - name: install the package, enrol, check the client, uninstall
         run: |
           fail() { echo "FAIL: $*"; exit 1; }

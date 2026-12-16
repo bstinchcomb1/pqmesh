@@ -1,0 +1,43 @@
+name: packages
+# Linux packages built from the release tarball and installed the way users
+# will: the .deb on Ubuntu 24.04, the .rpm on Fedora 41, both booting systemd.
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/make-packages.sh', 'scripts/make-dist.sh', 'scripts/install.sh', 'deploy/systemd/**',
+            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', '.github/workflows/packages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: .deb and .rpm (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison rpm
+      - run: scripts/make-dist.sh v0.0.0-ci amd64 dist
+      - run: scripts/make-packages.sh dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz dist
+      - name: install, run, remove (Ubuntu 24.04 .deb, Fedora 41 .rpm)
+        run: sudo lab/package-install.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          retention-days: 14

@@ -24,15 +24,46 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
-            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross rpm
       - run: scripts/make-dist.sh "${GITHUB_REF_NAME}" "${{ matrix.arch }}" dist
+      - name: .deb and .rpm
+        if: matrix.arch != 'sources'
+        run: scripts/make-packages.sh dist/pqmesh-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}.tar.gz dist
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+
+  windows:
+    name: Windows installer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
+            gcc-mingw-w64-x86-64 nsis zip
+      - run: scripts/build-windows-installer.sh "${GITHUB_REF_NAME}" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  macos:
+    uses: ./.github/workflows/macos.yml
 
   publish:
-    needs: dist
+    needs: [dist, windows, macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -41,7 +72,9 @@ jobs:
           path: dist
           merge-multiple: true
       - name: checksums (SHA-384, CNSA 2.0 hash)
-        run: cd dist && sha384sum *.tar.gz > SHA384SUMS && cat SHA384SUMS
+        run: |
+          cd dist && rm -f ./*.sha384
+          sha384sum ./*.tar.gz ./*.deb ./*.rpm ./*.exe ./*.zip ./*.pkg > SHA384SUMS && cat SHA384SUMS
       - name: create release
         env:
           GH_TOKEN: ${{ github.token }}
