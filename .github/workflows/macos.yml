@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
@@ -36,7 +36,7 @@ jobs:
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
       - name: cache toolchain
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /opt/pqmesh
           key: toolchain-macos-${{ runner.arch }}-${{ hashFiles('third_party/**') }}

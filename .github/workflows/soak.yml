@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           cache: false
           go-version-file: go.mod
@@ -39,7 +39,7 @@ jobs:
             iproute2 iptables tcpdump jq iperf3 python3 ethtool conntrack
       - name: cache toolchain
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /opt/pqmesh
           key: toolchain-lab-${{ runner.os }}-${{ hashFiles('third_party/**') }}
