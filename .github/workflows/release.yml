@@ -40,11 +40,10 @@ jobs:
   windows:
     uses: ./.github/workflows/windows.yml
 
-  macos:
-    uses: ./.github/workflows/macos.yml
+  # macOS: no download in 0.1.0 (the package is built and tested by macos.yml)
 
   publish:
-    needs: [dist, windows, macos]
+    needs: [dist, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -55,10 +54,10 @@ jobs:
       - name: checksums (SHA-384, CNSA 2.0 hash)
         run: |
           cd dist && rm -f ./*.sha384
-          sha384sum ./*.tar.gz ./*.deb ./*.rpm ./*.exe ./*.zip ./*.pkg > SHA384SUMS && cat SHA384SUMS
+          sha384sum ./*.tar.gz ./*.deb ./*.rpm ./*.exe ./*.zip > SHA384SUMS && cat SHA384SUMS
       - name: create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --draft \
-            --title "pqmesh ${GITHUB_REF_NAME}" --notes-file <(sed -n "/^## \[${GITHUB_REF_NAME#v}\]/,/^## \[/p" CHANGELOG.md | sed '$d')
+            --title "pqmesh ${GITHUB_REF_NAME}" --notes-file <(awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/ {p = index($0, "## [" v "]") == 1; next} p' CHANGELOG.md)

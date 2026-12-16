@@ -4,9 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-16
 
-First public preview.
+First release: Linux (`.deb`, `.rpm` and tarballs for amd64, arm64 and armv7), Windows
+10/11 (x64 installer), and the control server as a Docker image or on Kubernetes. The
+macOS client is in the source tree and passes CI, but has no download in this release.
+
+### Known limitations
+- One side of every tunnel must be reachable: there is no relay yet, so two devices that
+  are both behind NAT can't reach each other (each can always reach the control node).
+- The Windows installer and programs are not code-signed: SmartScreen asks once ("More
+  info", then "Run anyway"). Windows tunnels re-authenticate every 35-45 minutes instead
+  of rekeying, because WFP refuses a second SA for the same tunnel.
+- No independent security audit yet; the FIPS 140-3 caveats in docs/COMPLIANCE.md need
+  review by your lab.
 
 ### Added
 - Kubernetes deployment of the control server (`deploy/kubernetes/`, docs/KUBERNETES.md):
@@ -23,7 +34,7 @@ First public preview.
 - Linux client: `.deb` and `.rpm` packages (tested on Ubuntu 24.04 and Fedora 41), a tray
   app (StatusNotifierItem over D-Bus, no dependencies), split DNS through systemd-resolved,
   one-step `sudo pqmeshd join`, `pqmeshd status` without sudo for group `pqmesh`.
-- macOS client (Apple silicon): a `.pkg` that asks nothing, launchd services, a menu-bar
+- macOS client (Apple silicon, build from source in this release): a `.pkg` that asks nothing, launchd services, a menu-bar
   app, pf anti-spoof rules, split DNS through `/etc/resolver`, `pqmesh-uninstall`; built,
   installed and checked in CI.
 - Windows client: an installer that asks nothing (`setup.exe`, optional `/JOIN=` token or
