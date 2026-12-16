@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -45,6 +46,10 @@ Usage:
   pqmeshd status [--json]                show this device, its peers and tunnels
   pqmeshd connect | disconnect           connect to / disconnect from the mesh
                                          (through the running agent; kept across restarts)
+  pqmeshd install [--join TOKEN|LINK]    Windows: set this PC up after unpacking to C:\pqmesh (FIPS self-tests,
+                                         adapter, firewall, services, tray autostart; as administrator)
+  pqmeshd uninstall [--purge]            Windows: remove the services, adapter and firewall rule
+  pqmeshd service                        Windows: what the "pqmesh" service runs (not for consoles)
   pqmeshd install-adapter                Windows: create the pqmesh network adapter (as administrator)
   pqmeshd version
 
@@ -141,6 +146,8 @@ func main() {
 	localAPI := fs.String("local-api", localapi.DefaultAddr, "up: local control API for the CLI and tray apps (loopback; off = none)")
 	jsonStatus := fs.Bool("json", false, "status: JSON output")
 	force := fs.Bool("force", false, "join: enrol again although DIR/netmap.json exists")
+	enrol := fs.String("join", "", "install (Windows): enrol with this join token or sign-in link once the service runs")
+	purge := fs.Bool("purge", false, "uninstall (Windows): also remove this device's key, enrolment and logs")
 	var eps, keepUp multi
 	fs.Var(&eps, "endpoint", "endpoint to report, IP[:port] (repeatable)")
 	fs.Var(&keepUp, "keep-up", "peers to keep tunnels up to: name, tag:<t> or * (repeatable)")
@@ -154,9 +161,13 @@ func main() {
 	if *nmPath == "" {
 		*nmPath = filepath.Join(*dir, "netmap.json")
 	}
-	var h slog.Handler = slog.NewTextHandler(os.Stderr, nil)
+	var logw io.Writer = os.Stderr
+	if cmd == "service" {
+		logw = serviceLog()
+	}
+	var h slog.Handler = slog.NewTextHandler(logw, nil)
 	if *jsonLog {
-		h = slog.NewJSONHandler(os.Stderr, nil)
+		h = slog.NewJSONHandler(logw, nil)
 	}
 	log := slog.New(h)
 	slog.SetDefault(log)
@@ -166,6 +177,41 @@ func main() {
 			ReauthTime: secs(*reauth), ChildRekeyTime: secs(*rekey),
 			// kernel-wfp keeps a trap's block filter in front of the SA
 			NoTrap: runtime.GOOS == "windows"}, Log: log}
+
+	// up is the device service: `pqmeshd up` in a console or under systemd
+	// and launchd, `pqmeshd service` under the Windows Service Control Manager.
+	up := func(ctx context.Context) {
+		d := newDaemon(a, *dir, *nmPath, log)
+		if *localAPI != "" && *localAPI != "off" {
+			rnd, err := ossl.Default().Random(32)
+			die(err)
+			go func() {
+				if err := localapi.Serve(ctx, d, *localAPI, localapi.DefaultTokenFile(), localapi.NewToken(rnd)); err != nil {
+					log.Error("local API", "err", err)
+				}
+			}()
+		}
+		m := d.netmap()
+		if m == nil {
+			log.Info("not enrolled yet: waiting for a join token or a browser sign-in (pqmeshd join / login, or the tray app)")
+			if m = d.waitEnrolled(ctx); m == nil {
+				return
+			}
+		}
+		if !*noAddr {
+			if err := agent.EnsureOverlay(m); err != nil {
+				log.Error("overlay address/routes", "err", err)
+			}
+		}
+		if d.isDown() {
+			log.Info("disconnected by the user (pqmeshd connect, or the tray app, to reconnect)")
+		} else {
+			// charon may still be starting (boot, or both services restarted
+			// together): wait for its VICI socket instead of exiting.
+			die(applyWhenReady(ctx, a, m, 5*time.Minute, log))
+		}
+		run(ctx, d, *nmPath, *port, *interval, *heal, *antispoof, *autoEP, eps, log)
+	}
 
 	switch cmd {
 	case "keygen":
@@ -324,36 +370,13 @@ func main() {
 	case "up":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		d := newDaemon(a, *dir, *nmPath, log)
-		if *localAPI != "" && *localAPI != "off" {
-			rnd, err := ossl.Default().Random(32)
-			die(err)
-			go func() {
-				if err := localapi.Serve(ctx, d, *localAPI, localapi.DefaultTokenFile(), localapi.NewToken(rnd)); err != nil {
-					log.Error("local API", "err", err)
-				}
-			}()
-		}
-		m := d.netmap()
-		if m == nil {
-			log.Info("not enrolled yet: waiting for a join token or a browser sign-in (pqmeshd join / login, or the tray app)")
-			if m = d.waitEnrolled(ctx); m == nil {
-				return
-			}
-		}
-		if !*noAddr {
-			if err := agent.EnsureOverlay(m); err != nil {
-				log.Error("overlay address/routes", "err", err)
-			}
-		}
-		if d.isDown() {
-			log.Info("disconnected by the user (pqmeshd connect, or the tray app, to reconnect)")
-		} else {
-			// charon may still be starting (boot, or both services restarted
-			// together): wait for its VICI socket instead of exiting.
-			die(applyWhenReady(ctx, a, m, 5*time.Minute, log))
-		}
-		run(ctx, d, *nmPath, *port, *interval, *heal, *antispoof, *autoEP, eps, log)
+		up(ctx)
+	case "service":
+		die(runService(up))
+	case "install":
+		die(installWindows(os.Stdout, *name, *enrol))
+	case "uninstall":
+		die(uninstallWindows(os.Stdout, *purge))
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)

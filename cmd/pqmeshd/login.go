@@ -98,7 +98,9 @@ func openBrowser(url string) bool {
 	case "darwin":
 		cmd = exec.Command("open", url)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		// explorer hands the URL to the signed-in user's shell, so the
+		// browser is not elevated even when we are (the installer)
+		cmd = exec.Command("explorer.exe", url)
 	default:
 		if os.Geteuid() == 0 || (os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "") {
 			return false

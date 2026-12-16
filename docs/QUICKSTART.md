@@ -77,14 +77,10 @@ sudo pqmeshd join '<token>' --dir /etc/pqmesh   # named after the host; --name t
 sudo systemctl start pqmesh-charon pqmeshd
 ```
 
-**Windows 10/11** (experimental): unpack `pqmesh-windows-x64-experimental.zip`
-from the release, open PowerShell **as administrator** in that folder:
-
-```powershell
-Get-ChildItem -Recurse . | Unblock-File
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name alice-pc -Join '<token>'
-powershell -ExecutionPolicy Bypass -File C:\pqmesh\start.ps1
-```
+**Windows 10/11** (preview): run `pqmesh-<version>-windows-x64-setup.exe` from the
+release. Then copy the token (or the sign-in link), click the pqmesh icon in the
+notification area and choose **Sign in (paste from clipboard)**. To skip even that:
+`pqmesh-…-setup.exe /JOIN=<token or link>`.
 
 See [WINDOWS.md](WINDOWS.md) for what the installer changes on the PC.
 

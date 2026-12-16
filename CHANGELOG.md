@@ -20,6 +20,10 @@ First public preview.
 - `pqmesh-control device --endpoint`; the image re-applies `PQMESH_CONTROL_ENDPOINT` on
   every start. The control state directory is a declared volume.
 - docs/CONFIGURATION.md: every environment variable, flag, stored setting and path.
+- Windows client: an installer that asks nothing (`setup.exe`, optional `/JOIN=` token or
+  sign-in link, `/S`), `pqmesh` and `pqmesh-charon` services that start at boot and restart
+  on failure, `pqmeshd install`/`uninstall`, and a tray app (status light, Connected
+  switch, Sign in from the clipboard) that needs no elevation.
 
 ### Changed
 - CI: heavy jobs (labs, emulated ARM build, Docker, macOS, CodeQL, soak) run only by hand
@@ -50,7 +54,7 @@ First public preview.
   works without root. The agent starts before enrolment and waits for a join or sign-in.
 - Device names default to the computer's host name.
 - Join tokens: `pqmesh-control authkey --create` prints a token and `pqmeshd join <token>
-  --name N` enrols the device (Docker: `PQMESH_JOIN_TOKEN`; Windows: `install.ps1 -Join`).
+  --name N` enrols the device (Docker: `PQMESH_JOIN_TOKEN`; Windows: `setup.exe /JOIN=`).
   The token carries a one-time ML-DSA-87 key that signs the request (the control node
   stores only its public half) and the CA's fingerprint, which the device checks; the
   control node answers on a join listener (TCP 7444, `serve --join-listen`).

@@ -127,13 +127,15 @@ and `--force`. `pqmeshd login` takes `--dir` and `--name`.
 `--pidfile` (default `/run/pqmesh/charon.pid`). Lab only: `--ike-keys`,
 `--allow-lab-keylog`.
 
-### Windows installer (`install.ps1`)
+### Windows installer and `pqmeshd install`
 
-| Parameter | Default | Meaning |
-|---|---|---|
-| `-Name` | required | Device name. |
-| `-Prefix` | `C:\pqmesh` | Install folder. The OpenSSL build has this path compiled in: change it only with a matching build. |
-| `-Join TOKEN` | — | Enrol right away with a join token (passed to `pqmeshd join` through `PQMESH_JOIN_TOKEN`). |
+| | Meaning |
+|---|---|
+| `setup.exe /JOIN=TOKEN-OR-LINK` | Enrol during the install with a join token (`pqj1.…`) or a sign-in link (`pqml1.…`). |
+| `pqmesh-join.txt` next to the installer | The same, from a file. |
+| `setup.exe /S` | Silent install (for MDM and scripts). |
+| `pqmeshd install [--join X] [--name N]` | What the installer runs after copying the files; repeatable. The install folder is always `C:\pqmesh`: the OpenSSL build has that path compiled in. |
+| `pqmeshd uninstall [--purge]` | Remove the services, adapter, firewall rule and autostart; `--purge` also removes the key and logs. |
 
 ## Settings kept in the control state
 

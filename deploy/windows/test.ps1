@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 The pqmesh Authors
 #
-# pqmesh for Windows (EXPERIMENTAL): check the tunnel to the control node and
-# collect everything into C:\pqmesh\log\test.log. Run in a second elevated
-# PowerShell while start.ps1 is running. When run from the unpacked bundle,
+# pqmesh for Windows: check the services, the tunnel to the control node and
+# collect everything into C:\pqmesh\log\test.log. Run in an elevated
+# PowerShell once the device is signed in. When run from another folder,
 # test.log, charon.log and pqmeshd.log are also copied to .\logs there, which
 # can be read without elevation.
 $Prefix = 'C:\pqmesh'
@@ -18,6 +18,11 @@ function Section($t) { "`n===== $t =====" | Out-Log }
 function Run { $ErrorActionPreference = 'Continue'; $exe = $args[0]; [string[]]$rest = @($args | Select-Object -Skip 1); & $exe @rest 2>&1 | Out-Log }
 
 "pqmesh Windows test $(Get-Date -Format o) on $([Environment]::OSVersion.VersionString)" | Set-Content $out
+Section 'services and status'
+Get-Service pqmesh, pqmesh-charon -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String -Stream | Out-Log
+Run "$Prefix\bin\pqmeshd.exe" status
+Get-Process pqmesh-tray -ErrorAction SilentlyContinue | Format-Table Id, SessionId, Path -AutoSize | Out-String -Stream | Out-Log
+if (-not (Test-Path "$Prefix\etc\netmap.json")) { 'not enrolled yet: sign in from the tray icon first' | Out-Log; exit 1 }
 $nm = Get-Content -Raw "$Prefix\etc\netmap.json" | ConvertFrom-Json
 $me = $nm.self.overlay_ip; $ctl = $nm.control_overlay_ip
 $port = if ($nm.control_port) { $nm.control_port } else { 8080 }

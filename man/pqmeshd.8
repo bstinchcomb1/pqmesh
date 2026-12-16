@@ -104,6 +104,33 @@ Show this device, its peers and the state of each tunnel: through the running
 agent's local API when there is one (no root needed for members of the
 .B pqmesh
 group), otherwise straight from charon.
+.TP
+.B install \fR[\fB\-\-join\fR \fITOKEN\fR|\fILINK\fR] [\fB\-\-name\fR \fINAME\fR]
+Windows, as administrator: set the PC up after the files are in
+.IR C:\epqmesh
+(the installer runs this): FIPS self\-tests, the "pqmesh" adapter, Windows
+Firewall, the
+.B pqmesh\-charon
+and
+.B pqmesh
+services (started now and at boot), and the tray app at sign\-in.
+With
+.BR \-\-join ,
+or a file
+.IR C:\epqmesh\ejoin.txt ,
+it enrols the device through the running service. Repeatable (upgrades).
+.TP
+.B uninstall \fR[\fB\-\-purge\fR]
+Windows: remove the services, adapter, firewall rule and tray autostart and set
+IKEEXT back to manual start;
+.B \-\-purge
+also removes the device key and logs.
+.TP
+.B service
+Windows: what the
+.B pqmesh
+service runs (the agent under the Service Control Manager, logging to
+.IR C:\epqmesh\elog\epqmeshd.log ).
 .SH FLAGS FOR UP
 .TP
 .BI \-\-local\-api " ADDR"

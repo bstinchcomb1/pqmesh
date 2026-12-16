@@ -1,8 +1,69 @@
-# pqmesh on Windows (experimental)
+# pqmesh on Windows (preview)
 
-Status: **experimental**. The Windows build compiles and packages (OpenSSL with the FIPS
-provider, strongSwan's Windows service, the pqmesh agent); the first tests on real
-Windows 10 hardware are in progress. Do not rely on it yet.
+Status: **preview**. Tested on Windows 10 (22H2); Windows 11 is expected to work.
+The installer is not code-signed yet, so SmartScreen warns before it runs
+("More info", then "Run anyway").
+
+## Install
+
+Run `pqmesh-<version>-windows-x64-setup.exe`. It asks no questions: it installs to
+`C:\pqmesh`, sets the PC up and puts the pqmesh icon in the notification area.
+
+To connect, copy the join token or sign-in link your administrator sent you, click
+the pqmesh icon and choose **Sign in (paste from clipboard)**. A token connects
+straight away; a link opens your browser to sign in with your organisation's
+account. After that the icon is the whole interface:
+
+| Icon | Meaning |
+|---|---|
+| green | connected |
+| amber | not signed in yet, signing in, or connecting |
+| grey | disconnected (you switched it off), or the service is not running |
+| red | a problem; hover for the message |
+
+The menu has the **Connected** switch, **Copy my address** and the version.
+Quitting the tray app leaves the connection up; the services run without it.
+
+**For administrators**: bake the enrolment into the install, so users do
+nothing at all:
+
+```powershell
+pqmesh-0.1.0-preview.1-windows-x64-setup.exe /S /JOIN=pqml1....   # silent, with a sign-in link
+pqmesh-0.1.0-preview.1-windows-x64-setup.exe /JOIN=pqj1....       # a join token
+```
+
+or put the token or link in a file `pqmesh-join.txt` next to the installer. A
+sign-in link holds no secret and can go to everyone (`pqmesh-control login-link`); a
+join token is a secret (`pqmesh-control authkey --create`, single use unless
+`--reusable`).
+
+From the command line (elevated): `pqmeshd status`, `pqmeshd connect`,
+`pqmeshd disconnect`, `pqmeshd login <link>`, `pqmeshd join <token>`.
+Uninstall from Settings > Apps; the device's key stays in `C:\pqmesh\etc` unless
+you delete it.
+
+### What the installer changes
+
+`pqmeshd install` (which the installer runs, and which you can run again after
+unpacking the zip to `C:\pqmesh`):
+
+* runs the FIPS provider's self-tests (`fipsinstall`) and checks that a
+  non-approved algorithm (X25519) is refused;
+* restricts `C:\pqmesh` to Administrators and SYSTEM (users can run the programs
+  in `bin`), and `C:\ProgramData\pqmesh` (the local API token) to Administrators,
+  SYSTEM and the person signed in at the console, which is what lets the tray app
+  work without elevation;
+* creates the "pqmesh" network adapter (Microsoft KM-TEST Loopback Adapter, an
+  in-box driver);
+* stops and disables Windows' own IKE service (IKEEXT), which holds UDP 500/4500;
+  Windows' built-in IKEv2/L2TP VPN client does not work while pqmesh is installed;
+* allows UDP 500 and 4500 to `charon-svc.exe` in Windows Firewall;
+* creates two services that start at boot and restart on failure:
+  `pqmesh-charon` (strongSwan) and `pqmesh` (the agent, `pqmeshd service`);
+* starts the tray app at every sign-in.
+
+`pqmeshd uninstall` undoes all of it and sets IKEEXT back to manual start.
+Logs: `C:\pqmesh\log\pqmeshd.log` and `charon.log`.
 
 ## How it works
 
@@ -12,7 +73,7 @@ Windows 10 hardware are in progress. Do not rely on it yet.
 | ESP (AES-256-GCM) | libipsec in charon (FIPS provider) or the kernel | the Windows kernel's IPsec, configured through the Windows Filtering Platform (strongSwan's `kernel-wfp`); AES-GCM from Windows CNG, which has its own FIPS 140 validation |
 | Overlay address | on `lo` | on a "pqmesh" adapter (Microsoft KM-TEST Loopback Adapter, in-box driver), created by `pqmeshd install-adapter` |
 | Overlay route | `unreachable 100.96.0.0/12` | `100.96.0.0/12` to the loopback adapter: anything without an IPsec policy ends there |
-| IKE ports | 500/4500 | 500/4500: Windows decapsulates ESP-in-UDP only on 4500, so install.ps1 stops and disables Windows' own IKE service (IKEEXT); Windows' built-in IKEv2/L2TP VPN client does not work meanwhile |
+| IKE ports | 500/4500 | 500/4500: Windows decapsulates ESP-in-UDP only on 4500, so the installer stops and disables Windows' own IKE service (IKEEXT); Windows' built-in IKEv2/L2TP VPN client does not work meanwhile |
 | Agent control socket | Unix socket, root only | `tcp://127.0.0.1:4502` (strongSwan on Windows has no Unix sockets) |
 
 Compliance differences, for COMPLIANCE.md: ESP uses a second FIPS-validated module
@@ -23,50 +84,22 @@ the TCP socket).
 
 ## Building
 
-On Linux with MinGW-w64 (`gcc-mingw-w64-x86-64`):
+On Linux with MinGW-w64 (`gcc-mingw-w64-x86-64`), autotools, Go and NSIS
+(`apt install nsis`):
 
 ```bash
-# OpenSSL 3.5.10 (libcrypto) and the FIPS provider from 3.5.9, for Windows
-./Configure mingw64 --cross-compile-prefix=x86_64-w64-mingw32- --prefix=C:/pqmesh/openssl \
-    --libdir=lib enable-fips no-tests no-docs shared && make
-# strongSwan 6.2.0 + pqmesh patches: one monolithic charon-svc.exe
-./configure --host=x86_64-w64-mingw32 --prefix=C:/pqmesh/strongswan --disable-defaults \
-    --enable-monolithic --enable-static --disable-shared --enable-svc --enable-ikev2 \
-    --disable-ikev1 --enable-swanctl --enable-vici --enable-openssl --enable-nonce \
-    --enable-pem --enable-pkcs8 --enable-x509 --enable-constraints --enable-revocation \
-    --enable-pubkey --enable-socket-win --enable-kernel-wfp --enable-kernel-iph \
-    --with-swanctldir=swanctl --with-strongswan-conf=strongswan.conf \
-    --disable-dependency-tracking && make
-GOOS=windows GOARCH=amd64 go build ./cmd/pqmeshd ./cmd/pqverify
+scripts/build-windows-installer.sh 0.1.0-preview.1 dist
 ```
 
-`deploy/windows/` holds the configuration files and the scripts below.
+It cross-builds OpenSSL (with the FIPS provider) and strongSwan's `charon-svc`
+from the pinned sources (`third_party/build-windows.sh`), the Go programs
+(`pqmeshd`, `pqverify`, `pqmesh-tray`), then the installer and a zip of the same
+`C:\pqmesh` tree.
 
-## Installing and testing
+## Testing
 
-1. Unpack the bundle, open PowerShell **as administrator** in it, then
-   `Get-ChildItem -Recurse . | Unblock-File` and
-   `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name <device-name>`.
-   It installs to `C:\pqmesh`, runs the FIPS self-tests (`fipsinstall`) and checks that
-   a non-approved algorithm (X25519) is refused, creates the "pqmesh" adapter, stops
-   Windows' IKE service (IKEEXT), opens UDP 500 and 4500 in Windows Firewall for
-   `charon-svc.exe`, and creates the device key. Its log is `C:\pqmesh\log\install.log`,
-   copied to `.\logs` in the bundle; the certificate request is copied there as
-   `<device-name>.csr`.
-2. On the control node: `pqmesh-control sign --csr <device-name>.csr --name <device-name>
-   --endpoint <PC address>`, then copy the issued
-   `<device-name>.netmap.json` to `C:\pqmesh\etc\netmap.json`.
-3. `start.ps1` starts charon-svc (in its own window) and the agent; `test.ps1`, in a
-   second elevated PowerShell, checks the tunnel and writes `C:\pqmesh\log\test.log`.
-   Both are in the bundle and in `C:\pqmesh`; run from the bundle, `test.ps1` also copies
-   its log, `charon.log` and `pqmeshd.log` to `.\logs` there, which can be read without
-   elevation (`C:\pqmesh` is restricted to Administrators and SYSTEM).
-
-## Joining with a token
-
-`install.ps1 -Name alice-pc -Join '<token>'` installs and enrols in one step (the token
-from `pqmesh-control authkey --create`); then run `C:\pqmesh\start.ps1`. Without
-`-Join`, enrol by hand as described above.
+`C:\pqmesh\test.ps1`, in an elevated PowerShell, checks the services, the
+adapter, routes and the tunnel, and writes `C:\pqmesh\log\test.log`.
 
 ## How it differs from Linux
 
@@ -101,7 +134,8 @@ from `pqmesh-control authkey --create`); then run `C:\pqmesh\start.ps1`. Without
 
 ## Not done yet
 
-* Running both as Windows services at boot (charon-svc already is one; the agent needs
-  a service wrapper).
+* Code signing (the installer and programs are unsigned in this preview).
 * `pqverify` checks for Windows (most host checks are Linux-specific).
-* An installer (MSI) and code signing.
+* While charon runs, strongSwan's kernel-iph turns on IP forwarding
+  (`EnableRouter`); pqmesh's routes and firewall rule keep the overlay closed, but
+  the PC forwards between its own interfaces meanwhile.
