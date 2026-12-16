@@ -149,6 +149,46 @@ oidc_case RS256 dave 403 401 "dave (pqmesh-staff only) is refused"
 oidc_case none alice 403 401 "alg=none token is refused"
 oidc_case audience alice 403 401 "token for another client is refused"
 oidc_case expired alice 403 401 "expired token is refused"
+
+echo "== device enrolment by browser sign-in (OIDC; the browser returns to the device's loopback)"
+# devlogin NAME USER MODE [LINK]: 'pqmeshd login' in the background, a scripted
+# browser follows the sign-in URL it prints; echoes pqmeshd's exit code
+devlogin() {
+  idp_mode "$OIDC_IDP" "$3" "$2"
+  rm -rf "${WORK:?}/$1"
+  inns env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmeshd" login "${4:-$LINK}" --name "$1" --dir "$WORK/$1" </dev/null >"$WORK/$1.out" 2>&1 &
+  local pid=$! url=""
+  for _ in $(seq 50); do
+    url=$(grep -o "$OIDC_IDP/auth[^ ]*" "$WORK/$1.out" | head -1); [ -n "$url" ] && break
+    kill -0 "$pid" 2>/dev/null || break; sleep 0.2
+  done
+  [ -n "$url" ] && inns curl -s -L --noproxy '*' --max-time 20 "$url" >"$WORK/$1.page" 2>&1
+  wait "$pid"; echo $?
+}
+LINK=$(ctl login-link --endpoint 127.0.0.1:7444 2>/dev/null)
+rc=$(devlogin dev-off alice RS256)
+if [ "$rc" != 0 ] && grep -q 'not turned on' "$WORK/dev-off.out"; then pass "device sign-in is refused while it is off"
+else fail "device sign-in while off: rc=$rc $(tail -n1 "$WORK/dev-off.out")"; fi
+ctl sso device-login --on >/dev/null
+rc=$(devlogin dev-alice alice RS256)
+if [ "$rc" = 0 ] && [ -f "$WORK/dev-alice/netmap.json" ] && grep -q 'Signed in' "$WORK/dev-alice.page" &&
+   [ "$(ctl device --name dev-alice --json | jq -r .owner)" = alice ]; then
+  pass "pqmeshd login: alice signed in in the browser; device dev-alice enrolled, owned by alice"
+else fail "device sign-in: rc=$rc $(tail -n2 "$WORK/dev-alice.out" | tr '\n' ' ')"; fi
+if [ "$(jq -r '.peers | length' "$WORK/dev-alice/netmap.json" 2>/dev/null)" = 1 ]; then
+  pass "the issued netmap verified against the CA pinned in the link (first peer: the control node)"
+else fail "device netmap after sign-in"; fi
+rc=$(devlogin dev-expired alice expired)
+if [ "$rc" != 0 ] && [ ! -f "$WORK/dev-expired/netmap.json" ] && ! ctl devices | grep -q '^dev-expired '; then
+  pass "an expired ID token enrols nothing"
+else fail "expired ID token: rc=$rc"; fi
+bad=$(python3 -I -c 'import base64,sys
+t=sys.argv[1]; b=bytearray(base64.urlsafe_b64decode(t[6:]+"=="*2)); b[0]^=1
+print("pqml1."+base64.urlsafe_b64encode(bytes(b)).decode().rstrip("="))' "$LINK")
+rc=$(devlogin dev-badlink alice RS256 "$bad")
+if [ "$rc" != 0 ] && grep -q 'not the one in the link' "$WORK/dev-badlink.out" && ! grep -q "$OIDC_IDP/auth" "$WORK/dev-badlink.out"; then
+  pass "a link whose CA fingerprint was altered: the device refuses the control node's answer and opens no sign-in page"
+else fail "altered link: rc=$rc $(tail -n1 "$WORK/dev-badlink.out")"; fi
 stop_control
 
 ctl sso off >/dev/null

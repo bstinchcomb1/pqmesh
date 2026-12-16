@@ -150,37 +150,11 @@ func (p *Provider) oidcCallback(r *http.Request) (Identity, string, error) {
 	if !ok {
 		return Identity{}, "", errors.New("OIDC callback answers no login started here (or it was already used)")
 	}
-	m, _, err := p.discover(false)
+	idToken, err := p.exchange(q.Get("code"), p.url(PathCallback), pend.verifier)
 	if err != nil {
 		return Identity{}, "", err
 	}
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {q.Get("code")},
-		"redirect_uri": {p.url(PathCallback)}, "code_verifier": {pend.verifier}, "client_id": {p.OIDC.ClientID}}
-	req, err := http.NewRequest(http.MethodPost, m.TokenEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return Identity{}, "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	if p.OIDC.ClientSecret != "" {
-		req.SetBasicAuth(url.QueryEscape(p.OIDC.ClientID), url.QueryEscape(p.OIDC.ClientSecret))
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return Identity{}, "", fmt.Errorf("OIDC token exchange: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return Identity{}, "", fmt.Errorf("OIDC token exchange: %s: %s", resp.Status, bytes.TrimSpace(body))
-	}
-	var tok struct {
-		IDToken string `json:"id_token"`
-	}
-	if err := json.Unmarshal(body, &tok); err != nil || tok.IDToken == "" {
-		return Identity{}, "", errors.New("OIDC token response has no id_token")
-	}
-	claims, err := p.verifyIDToken(tok.IDToken, pend.nonce)
+	claims, err := p.verifyIDToken(idToken, pend.nonce)
 	if err != nil {
 		return Identity{}, "", err
 	}
@@ -435,4 +409,88 @@ func jwkToPEM(k jwk, wantEC bool) ([]byte, error) {
 		return nil, errors.New("key type does not match the algorithm")
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), nil
+}
+
+// exchange redeems an authorization code at the token endpoint (PKCE, and the
+// client secret if there is one) and returns the ID token.
+func (p *Provider) exchange(code, redirectURI, verifier string) (string, error) {
+	m, _, err := p.discover(false)
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code},
+		"redirect_uri": {redirectURI}, "code_verifier": {verifier}, "client_id": {p.OIDC.ClientID}}
+	req, err := http.NewRequest(http.MethodPost, m.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if p.OIDC.ClientSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(p.OIDC.ClientID), url.QueryEscape(p.OIDC.ClientSecret))
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("OIDC token exchange: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("OIDC token exchange: %s: %s", resp.Status, bytes.TrimSpace(body))
+	}
+	var tok struct {
+		IDToken string `json:"id_token"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil || tok.IDToken == "" {
+		return "", errors.New("OIDC token response has no id_token")
+	}
+	return tok.IDToken, nil
+}
+
+// DeviceAuthURL starts a device sign-in (OpenID Connect only): the browser
+// returns to the device's own loopback address (redirectURI), and the device
+// hands the code back through the join listener. The device chose state and
+// the PKCE challenge; this server chose nonce and checks it in the ID token.
+func (p *Provider) DeviceAuthURL(redirectURI, state, nonce, challenge string) (string, error) {
+	if p.Mode != "oidc" || p.OIDC == nil {
+		return "", errors.New("browser sign-in for devices needs OpenID Connect (pqmesh-control sso oidc)")
+	}
+	m, _, err := p.discover(false)
+	if err != nil {
+		return "", err
+	}
+	scopes := p.OIDC.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"openid", "email", "profile"}
+	}
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {p.OIDC.ClientID},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {strings.Join(scopes, " ")},
+		"state":                 {state},
+		"nonce":                 {nonce},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"prompt":                {"select_account"},
+	}
+	sep := "?"
+	if strings.Contains(m.AuthEndpoint, "?") {
+		sep = "&"
+	}
+	return m.AuthEndpoint + sep + q.Encode(), nil
+}
+
+// DeviceExchange redeems the code a device received and returns who signed
+// in; the ID token must carry nonce.
+func (p *Provider) DeviceExchange(code, redirectURI, verifier, nonce string) (Identity, error) {
+	idToken, err := p.exchange(code, redirectURI, verifier)
+	if err != nil {
+		return Identity{}, err
+	}
+	claims, err := p.verifyIDToken(idToken, nonce)
+	if err != nil {
+		return Identity{}, err
+	}
+	return p.identityFromClaims(claims)
 }

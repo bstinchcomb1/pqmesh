@@ -49,6 +49,11 @@ type Server struct {
 	// NoAdmin turns the admin web UI and its API off (PQMESH_WEB_UI=off);
 	// the pqmesh-control CLI still does everything.
 	NoAdmin bool
+	// LocalAdmin, if set, guards the admin listener with a username and
+	// password (PQMESH_ADMIN_PASSWORD) and lets it listen beyond loopback.
+	LocalAdmin *LocalAdmin
+
+	logins logins // browser sign-ins of devices in progress
 
 	ssoMu   sync.Mutex
 	ssoProv *sso.Provider
@@ -307,12 +312,16 @@ func (s *Server) ListenAdmin(addr string) error {
 	if err != nil {
 		return err
 	}
-	if !ap.Addr().IsLoopback() {
-		return fmt.Errorf("admin listener %s must be a loopback address (inside the mesh, use the overlay address)", addr)
+	if !ap.Addr().IsLoopback() && s.LocalAdmin == nil {
+		return fmt.Errorf("admin listener %s: a non-loopback address needs the local admin password (PQMESH_ADMIN_PASSWORD or --admin-password-file); inside the mesh, use the overlay address", addr)
 	}
 	srv := &http.Server{Addr: addr, Handler: s.AdminHandler(), ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
-	log.Printf("pqmesh-control: admin UI for local users on http://%s/admin/", addr)
+	if s.LocalAdmin != nil {
+		log.Printf("pqmesh-control: admin UI on http://%s/admin/ (sign in as %q)", addr, s.LocalAdmin.User)
+	} else {
+		log.Printf("pqmesh-control: admin UI for local users on http://%s/admin/", addr)
+	}
 	return srv.ListenAndServe()
 }
 

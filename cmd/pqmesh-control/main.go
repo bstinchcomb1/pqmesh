@@ -22,6 +22,7 @@ import (
 	"github.com/bstinchcomb1/pqmesh/internal/control"
 	"github.com/bstinchcomb1/pqmesh/internal/join"
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
+	"github.com/bstinchcomb1/pqmesh/internal/sso"
 	"github.com/bstinchcomb1/pqmesh/internal/version"
 )
 
@@ -32,6 +33,7 @@ Usage: pqmesh-control <command> [flags]      pqmesh-control help <command>
 Set up and enrol
   init       create the ML-DSA-87 root CA and the control node
   authkey    join tokens: devices enrol themselves (pqmeshd join <token>)
+  login-link the link for enrolling by signing in with the browser (pqmeshd login <link>)
   sign       enrol a device from its CSR (pqmeshd keygen)
   renew      re-issue device certificates (serve does this 30 days ahead)
   remove     remove a device and revoke its certificates; peers drop it within seconds
@@ -181,6 +183,15 @@ Examples:
   pqmesh-control authkey --list
   pqmesh-control authkey --revoke 3f2a9c1e0b7d4a55`,
 			run: cmdAuthKey},
+		{name: "login-link", args: "[--endpoint HOST:PORT]",
+			summary: "Print the sign-in link people paste into pqmesh to enrol by signing in with the browser.",
+			help: `The link names the control node's join address (its first endpoint, TCP 7444;
+or --endpoint) and pins the CA and the control node's key. It holds no secret:
+put it on your intranet or in installers. Turn sign-in on first with
+'pqmesh-control sso oidc ...' and 'pqmesh-control sso device-login --on'.
+People in a mapped IdP group can then enrol their devices themselves:
+  pqmeshd login <link>         (or paste it into the pqmesh app)`,
+			run: cmdLoginLink},
 		{name: "sign", args: "--csr FILE --name DEVICE [--endpoint IP[:port]]... [--tag tag:t]... [--owner USER] [--ike-port N]",
 			summary: "Enrol a device: check its CSR is ML-DSA-87, assign an overlay address, issue its certificate.",
 			help: `Writes DIR/issued/DEVICE.netmap.json, the bundle to install on the device as
@@ -273,7 +284,7 @@ Examples:
   pqmesh-control group --name group:netops --remove-user bob
   pqmesh-control group --name tag:opengear --description "console servers"`,
 			run: cmdGroup},
-		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t] [--route NET|-]... [--add-route NET] [--remove-route NET]",
+		{name: "device", args: "--name DEVICE [--owner USER|-] [--tag tag:t]... [--add-tag t] [--remove-tag t] [--route NET|-]... [--add-route NET] [--remove-route NET] [--endpoint IP[:port]|-]...",
 			summary: "Set a device's owner, device groups and routed networks. With no changes, show the device.",
 			help: `--route makes the device a subnet router: mesh devices that a rule allows can
 reach the networks behind it (e.g. the LAN behind a site's appliance) as if they
@@ -285,7 +296,12 @@ forwarding. A route is granted only by a rule whose --dst names the network:
   pqmesh-control dns --domain site42.example.com --server 10.42.0.53
 
 The router forwards and masquerades the traffic (Linux and the Docker image;
-see docs/ROUTES.md).`,
+see docs/ROUTES.md).
+
+--endpoint sets where peers dial the device (IP or IP:port; replaces the list),
+e.g. the control node's new public or Kubernetes load-balancer address:
+
+  pqmesh-control device --name control --endpoint 203.0.113.10`,
 			run: cmdDevice},
 		{name: "acl", args: "--src SEL... --dst SEL... [--port SVC...] [--rule-name TEXT] | --list [--json] | --remove-rule N | --clear",
 			summary: "Manage access rules. Access is deny-by-default: devices reach only the control node until a rule allows a pair.",
@@ -320,11 +336,16 @@ all rules). Nothing changes if any entry is invalid.`,
 		{name: "export", args: "[--file FILE]", summary: "Print the directory (groups, users, devices, rules) as JSON.", run: cmdExport},
 		{name: "sso", args: "show | oidc ... | saml ... | map ... | unmap ... | set ... | sp-metadata | off", summary: "Configure single sign-on for the admin web UI (OIDC or SAML 2.0).", help: ssoHelp, run: cmdSSO},
 		{name: "audit", args: "[--tail N]", summary: "Show the audit log (every change from the CLI, the web UI and SSO logins).", run: cmdAudit},
-		{name: "serve", args: "[--port N] [--renew-before 720h] [--admin-listen 127.0.0.1:8081] [--web-ui=false]",
+		{name: "serve", args: "[--port N] [--renew-before 720h] [--admin-listen ADDR] [--admin-user U] [--admin-password-file F] [--join-listen ADDR] [--web-ui=false]",
 			summary: "Serve the control API on the control node's overlay address, and the admin web UI.",
-			help: `The API and the web UI listen only on the control node's overlay address, i.e. inside
-the CNSA 2.0 tunnels. The web UI also listens on --admin-listen (loopback only) for local
-users. PQMESH_WEB_UI=off (or --web-ui=false) turns the web UI and its API off.`,
+			help: `The API and the web UI listen on the control node's overlay address, i.e. inside the
+CNSA 2.0 tunnels. The web UI also listens on --admin-listen (default 127.0.0.1:8081):
+  - without an admin password, loopback only and open to anyone with a shell on this host;
+  - with PQMESH_ADMIN_PASSWORD (or --admin-password-file / PQMESH_ADMIN_PASSWORD_FILE) set,
+    it asks for the local admin's username (--admin-user, default admin) and password,
+    and may listen on any address, e.g. 0.0.0.0:8081 behind a Kubernetes Ingress.
+PQMESH_WEB_UI=off (or --web-ui=false) turns the web UI and its API off.
+All environment variables: docs/CONFIGURATION.md.`,
 			run: cmdServe},
 	}
 }
@@ -826,7 +847,8 @@ func cmdDevice(c *cli) error {
 	c.fs.Var(&tags, "tag", "set the device groups, tag:<name> (repeatable; replaces)")
 	c.fs.Var(&add, "add-tag", "add a device group (repeatable)")
 	c.fs.Var(&rm, "remove-tag", "remove a device group (repeatable)")
-	var routes, addRoute, rmRoute multi
+	var routes, addRoute, rmRoute, endpoints multi
+	c.fs.Var(&endpoints, "endpoint", "set where peers dial the device, IP or IP:port (repeatable; replaces; - for none)")
 	c.fs.Var(&routes, "route", "set the networks this device routes to, e.g. 10.1.0.0/24 (repeatable; replaces; - for none)")
 	c.fs.Var(&addRoute, "add-route", "add a routed network (repeatable)")
 	c.fs.Var(&rmRoute, "remove-route", "remove a routed network (repeatable)")
@@ -835,6 +857,29 @@ func cmdDevice(c *cli) error {
 	n := s.Nodes[*name]
 	if n == nil {
 		return fmt.Errorf("no device %q", *name)
+	}
+	if len(endpoints) > 0 {
+		var eps []string
+		for _, e := range endpoints {
+			if e != "-" {
+				eps = append(eps, e)
+			}
+		}
+		changed, err := s.SetEndpoints(*name, eps)
+		if err != nil {
+			return err
+		}
+		if changed {
+			s.Audit("cli", "set-endpoints", map[string]any{"device": *name, "endpoints": eps})
+			if *name == s.Control {
+				fmt.Println("devices learn the new address from their next netmap; join tokens and sign-in links made earlier still name the old one")
+			}
+		}
+		fmt.Printf("%s endpoints: %s\n", *name, dash(strings.Join(eps, ",")))
+		if len(routes)+len(addRoute)+len(rmRoute) == 0 && *owner == "" && len(tags)+len(add)+len(rm) == 0 {
+			return nil
+		}
+		n = s.Nodes[*name]
 	}
 	if len(routes)+len(addRoute)+len(rmRoute) > 0 {
 		rs := append([]netip.Prefix{}, n.Routes...)
@@ -1145,7 +1190,9 @@ func cmdAudit(c *cli) error {
 func cmdServe(c *cli) error {
 	port := c.fs.Int("port", 0, "API port on the control overlay address (default: the one in the state, 8080 unless set by init --control-port or an earlier --port)")
 	renewBefore := c.fs.Duration("renew-before", 30*24*time.Hour, "renew device certificates this long before they expire (0 = never)")
-	adminListen := c.fs.String("admin-listen", "127.0.0.1:8081", "admin web UI for local users (loopback only; empty = off)")
+	adminListen := c.fs.String("admin-listen", envOr("PQMESH_ADMIN_LISTEN", "127.0.0.1:8081"), "admin web UI listener (env PQMESH_ADMIN_LISTEN; loopback unless the admin password is set; empty or off = none)")
+	adminUser := c.fs.String("admin-user", envOr("PQMESH_ADMIN_USER", "admin"), "username of the local admin account (env PQMESH_ADMIN_USER)")
+	adminPassFile := c.fs.String("admin-password-file", os.Getenv("PQMESH_ADMIN_PASSWORD_FILE"), "file holding the local admin password (env PQMESH_ADMIN_PASSWORD_FILE, or the password itself in PQMESH_ADMIN_PASSWORD)")
 	joinListen := c.fs.String("join-listen", envOr("PQMESH_JOIN_LISTEN", fmt.Sprintf(":%d", join.DefaultPort)), "join listener on the underlay, for devices enrolling with a join token (env PQMESH_JOIN_LISTEN; off = none)")
 	webUI := c.fs.Bool("web-ui", envBool("PQMESH_WEB_UI", true), "serve the admin web UI and its API (env PQMESH_WEB_UI=off disables)")
 	c.parse(args())
@@ -1166,6 +1213,14 @@ func cmdServe(c *cli) error {
 		s.Audit("cli", "control-port", map[string]any{"port": *port})
 	}
 	srv := &control.Server{Dir: *c.state, Tool: c.tool, NoAdmin: !*webUI}
+	la, err := localAdmin(*adminUser, *adminPassFile, c.tool)
+	if err != nil {
+		return err
+	}
+	srv.LocalAdmin = la
+	if *adminListen == "off" {
+		*adminListen = ""
+	}
 	go maintenanceLoop(*c.state, c.tool, *renewBefore)
 	if *joinListen != "" && *joinListen != "off" {
 		go func() { log.Printf("join listener: %v", srv.ListenJoin(*joinListen)) }()
@@ -1176,6 +1231,25 @@ func cmdServe(c *cli) error {
 		log.Printf("admin web UI disabled (PQMESH_WEB_UI=off); use the pqmesh-control CLI")
 	}
 	return srv.ListenAndServe(netip.AddrPortFrom(cn.OverlayIP, uint16(s.APIPort())).String())
+}
+
+// localAdmin builds the local admin account from --admin-password-file or
+// PQMESH_ADMIN_PASSWORD; nil when neither is set. The variable is cleared so
+// child processes (the openssl CLI) never inherit it.
+func localAdmin(user, file string, tool ossl.Tool) (*control.LocalAdmin, error) {
+	pass := os.Getenv("PQMESH_ADMIN_PASSWORD")
+	_ = os.Unsetenv("PQMESH_ADMIN_PASSWORD")
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("admin password file: %w", err)
+		}
+		pass = string(b)
+	}
+	if pass == "" {
+		return nil, nil
+	}
+	return control.NewLocalAdmin(user, pass, tool)
 }
 
 // maintenanceLoop renews device certificates before they expire and keeps
@@ -1389,5 +1463,21 @@ func cmdAuthKey(c *cli) error {
 		}
 		tw.Flush()
 	}
+	return nil
+}
+
+func cmdLoginLink(c *cli) error {
+	endpoint := c.fs.String("endpoint", "", "the join listener as devices reach it, HOST:PORT (default: the control node's first endpoint, port 7444)")
+	c.parse(args())
+	s := c.open()
+	l, err := s.LoginLink(*endpoint)
+	if err != nil {
+		return err
+	}
+	cfg, _ := sso.Load(*c.state)
+	if !cfg.DeviceLogin {
+		fmt.Fprintln(os.Stderr, "note: browser sign-in for devices is off; turn it on with 'pqmesh-control sso device-login --on'")
+	}
+	fmt.Println(l.String())
 	return nil
 }

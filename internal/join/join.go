@@ -215,6 +215,16 @@ func reply(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(Response{Error: msg})
 }
 
+// NewLimiter returns a limiter of 10 attempts per address and 60 in all per
+// minute (for the sign-in endpoints).
+func NewLimiter() *Limiter { return &Limiter{l: &limiter{per: map[string]*window{}}} }
+
+// Limiter wraps limiter for other packages.
+type Limiter struct{ l *limiter }
+
+// Allow counts one attempt from ip.
+func (l *Limiter) Allow(ip string) bool { return l.l.allow(ip, time.Now()) }
+
 // limiter: at most 10 attempts per source address and 60 in all per minute.
 type limiter struct {
 	mu  sync.Mutex
@@ -351,4 +361,30 @@ func Join(ctx context.Context, tool ossl.Tool, tok Token, name, dir string) (*ne
 func portOf(e string) string {
 	_, p, _ := net.SplitHostPort(e)
 	return p
+}
+
+// DefaultName is the device name used when none is given: the computer's
+// host name, lower-cased, as a DNS label (a-z, 0-9 and '-').
+func DefaultName() string {
+	h, _ := os.Hostname()
+	if i := strings.IndexByte(h, '.'); i > 0 {
+		h = h[:i]
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(h) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
+			b.WriteByte('-')
+		}
+	}
+	n := strings.Trim(b.String(), "-")
+	if len(n) > 63 {
+		n = strings.Trim(n[:63], "-")
+	}
+	if n == "" {
+		n = "device"
+	}
+	return n
 }

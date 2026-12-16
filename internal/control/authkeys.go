@@ -253,7 +253,26 @@ func (j joinEnroller) Enrol(id, name, csr string) (*netmap.NetMap, error) {
 // ListenJoin serves the join endpoint on addr (the underlay: devices are not
 // in the mesh yet). It answers one request type, signed with a join key.
 func (s *Server) ListenJoin(addr string) error {
-	srv := &http.Server{Addr: addr, Handler: join.Handler(s.Tool, joinEnroller{s}, log.Printf),
+	mux := http.NewServeMux()
+	mux.Handle(join.Path, join.Handler(s.Tool, joinEnroller{s}, log.Printf))
+	lim := join.NewLimiter()
+	limited := func(h http.HandlerFunc) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.NotFound(w, r)
+				return
+			}
+			ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if !lim.Allow(ip) {
+				writeReply(w, http.StatusTooManyRequests, join.SignedReply{Error: "too many sign-in attempts from this address; wait a minute"})
+				return
+			}
+			h(w, r)
+		})
+	}
+	mux.Handle(join.LoginBeginPath, limited(s.loginBegin))
+	mux.Handle(join.LoginFinishPath, limited(s.loginFinish))
+	srv := &http.Server{Addr: addr, Handler: mux,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
 		MaxHeaderBytes: 8 << 10}
 	log.Printf("pqmesh-control: join listener on %s (devices enrol with a join token)", addr)

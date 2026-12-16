@@ -1,0 +1,19 @@
+# Settings of the control server: every variable is in docs/CONFIGURATION.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pqmesh-control
+  labels: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+data:
+  PQMESH_NAME: control
+  PQMESH_ORG: pqmesh
+  # The address devices dial: the external IP of the pqmesh-control Service
+  # (kubectl -n pqmesh get svc pqmesh-control). An IP, not a DNS name. It is
+  # applied on every start, so changing it here and restarting the pod is enough.
+  PQMESH_CONTROL_ENDPOINT: ""
+  # libipsec: ESP in userspace with all crypto in the FIPS provider (needs
+  # /dev/net/tun). kernel: the node's kernel XFRM; its crypto is then in scope.
+  PQMESH_DATAPLANE: libipsec
+  # The admin web UI, behind the local admin password (Secret pqmesh-admin).
+  PQMESH_ADMIN_LISTEN: "0.0.0.0:8081"
+  PQMESH_ADMIN_USER: admin

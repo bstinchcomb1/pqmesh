@@ -131,6 +131,35 @@ groups in the ID token (Keycloak: a "Group Membership" mapper; Entra ID:
 Keys come from the IdP's `jwks_uri` and are refreshed when a token names an unknown key.
 To pin them instead: `--jwks-file keys.json`.
 
+## Enrolling devices by signing in
+
+With OpenID Connect configured, people can enrol their own devices by signing in with
+the browser, instead of being handed a join token:
+
+```bash
+pqmesh-control sso device-login --on      # register http://localhost:41113/callback
+                                          # as a redirect URI of the same client
+pqmesh-control login-link                 # give people this link (it holds no secret)
+```
+
+On the device, the person pastes the link into the pqmesh app (or runs `pqmeshd login
+<link>`), signs in in the browser that opens, and the device is enrolled as theirs, with
+their groups' access. How it works:
+
+1. The device creates its key and sends its certificate request to the control node's join
+   address, signed with that key. The control node answers with the IdP's sign-in URL,
+   signed with the control node's key. The link pins the CA and that key, so nobody on the
+   way can substitute a sign-in page of their own.
+2. The person signs in; the browser returns to `http://localhost:41113/callback` on the
+   device itself. The control node needs no public web address.
+3. The device hands the code and its PKCE verifier to the control node, signed with its
+   key. The control node redeems the code, checks the ID token (signature in the FIPS
+   provider, issuer, audience, expiry, and a nonce only this sign-in knows), and enrols
+   the device owned by that person.
+
+Only people in a mapped group (or already known to pqmesh) may enrol. SAML device sign-in
+is not available yet: use join tokens with a SAML IdP.
+
 ## Groups and sync
 
 * `sso map --idp-group VALUE --group group:NAME` maps one IdP group.

@@ -136,6 +136,32 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 	return nil
 }
 
+// Disconnect closes every pqmesh tunnel and unloads the connections, so
+// nothing is dialled or accepted until the next Apply. Other connections in
+// charon are left alone.
+func (a *Agent) Disconnect() error {
+	c, err := vici.Dial(a.VICI)
+	if err != nil {
+		return fmt.Errorf("connect to charon: %w", err)
+	}
+	defer c.Close()
+	have, err := c.Command("get-conns", nil)
+	if err != nil {
+		return fmt.Errorf("get-conns: %w", err)
+	}
+	for _, name := range have.List("conns") {
+		if !strings.HasPrefix(name, swancfg.ConnPrefix) {
+			continue
+		}
+		_, _ = c.Command("terminate", vici.NewMessage().Set("ike", name).Set("force", "yes").Set("timeout", "-1"))
+		if _, err := c.Command("unload-conn", vici.NewMessage().Set("name", name)); err != nil {
+			return fmt.Errorf("unload-conn %s: %w", name, err)
+		}
+	}
+	a.log().Info("disconnected: every pqmesh connection unloaded")
+	return nil
+}
+
 // Missing reports desired connections that charon does not currently have
 // (charon restarted, or an operator ran `swanctl --load-conns`, which unloads
 // every connection not in its own files).

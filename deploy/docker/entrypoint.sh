@@ -8,7 +8,9 @@
 #   control   run charon + agent + the control API (initialises on first start)
 #   keygen    generate this node's ML-DSA-87 key and print the CSR
 #   verify    run pqverify (extra args are passed through)
-#   health    cheap liveness check used by the Docker HEALTHCHECK
+#   health    readiness: charon, agent and the last pqverify audit (Docker
+#             HEALTHCHECK, Kubernetes readinessProbe)
+#   live      liveness: charon and the agent only (Kubernetes livenessProbe)
 #   version   print component versions
 #   shell     debugging shell
 #
@@ -46,9 +48,15 @@
 #                        overlay address (default 8080). Control: where it
 #                        listens (recorded in every netmap, so devices follow);
 #                        node: fallback for bundles that do not name a port
-#   control only: PQMESH_CONTROL_ENDPOINT (public IP[:port]), PQMESH_ORG,
+#   control only: PQMESH_CONTROL_ENDPOINT (public IP[:port]; applied on every
+#                 start, so a new load-balancer address is picked up), PQMESH_ORG,
 #                 PQMESH_WEB_UI=off to disable the admin web UI (CLI still works:
-#                 docker exec <ctr> pqmesh-control user|group|device|acl ...)
+#                 docker exec <ctr> pqmesh-control user|group|device|acl ...),
+#                 PQMESH_ADMIN_PASSWORD or PQMESH_ADMIN_PASSWORD_FILE (local
+#                 admin account; at least 12 characters), PQMESH_ADMIN_USER
+#                 (default admin), PQMESH_ADMIN_LISTEN (default 127.0.0.1:8081;
+#                 another address needs the password)
+#   Full reference: docs/CONFIGURATION.md
 set -euo pipefail
 
 RUN=/run/pqmesh
@@ -148,6 +156,33 @@ init_control() {
     [ -n "${PQMESH_CONTROL_PORT:-}" ] && args+=(--control-port "$PQMESH_CONTROL_PORT")
     [ -n "${PQMESH_NATT_PORT:-}" ] && [ "${PQMESH_NATT_PORT}" != 4500 ] && args+=(--ike-port "$PQMESH_NATT_PORT")
     pqmesh-control init "${args[@]}"
+  elif [ -n "${PQMESH_CONTROL_ENDPOINT:-}" ]; then
+    # follow a changed address (e.g. a new load-balancer IP); no-op if unchanged
+    pqmesh-control device --state "$CONTROL_STATE" --name "${PQMESH_NAME:-control}" \
+        --endpoint "$PQMESH_CONTROL_ENDPOINT" >/dev/null \
+      || log "could not set the control endpoint to $PQMESH_CONTROL_ENDPOINT"
+  fi
+}
+
+# The local admin password: keep it out of the environment of every other
+# process (charon, the agent, the openssl CLI); only serve reads the file.
+admin_password() {
+  local pw
+  if [ -n "${PQMESH_ADMIN_PASSWORD:-}" ]; then
+    mkdir -p "$RUN"
+    ( umask 077; printf '%s' "$PQMESH_ADMIN_PASSWORD" > "$RUN/admin-password" )
+    unset PQMESH_ADMIN_PASSWORD
+    export PQMESH_ADMIN_PASSWORD_FILE=$RUN/admin-password
+  fi
+  if [ -n "${PQMESH_ADMIN_PASSWORD_FILE:-}" ]; then
+    [ -r "$PQMESH_ADMIN_PASSWORD_FILE" ] || { log "PQMESH_ADMIN_PASSWORD_FILE $PQMESH_ADMIN_PASSWORD_FILE is not readable"; exit 1; }
+    pw=$(cat "$PQMESH_ADMIN_PASSWORD_FILE")
+    [ "${#pw}" -ge 12 ] || { log "the admin password must be at least 12 characters"; exit 1; }
+  else
+    case "${PQMESH_ADMIN_LISTEN:-127.0.0.1:8081}" in
+      127.*|"[::1]:"*|off|"") ;;
+      *) log "PQMESH_ADMIN_LISTEN=$PQMESH_ADMIN_LISTEN is not loopback: set PQMESH_ADMIN_PASSWORD or PQMESH_ADMIN_PASSWORD_FILE"; exit 1 ;;
+    esac
   fi
 }
 
@@ -175,6 +210,12 @@ health() {
   echo ok
 }
 
+live() {
+  "$SW/sbin/swanctl" --uri "$VICI" --stats >/dev/null 2>&1 || { echo "charon not answering"; exit 1; }
+  grep -qx pqmeshd /proc/[0-9]*/comm 2>/dev/null || { echo "agent not running"; exit 1; }
+  echo ok
+}
+
 supervise() {
   trap 'kill "${PIDS[@]}" 2>/dev/null; wait' TERM INT
   set +e
@@ -193,6 +234,8 @@ case "$mode" in
     exec pqverify --vici "$VICI" --overlay "$OVERLAY" "$@" ;;
   health)
     health ;;
+  live)
+    live ;;
   version)
     pqmeshd version; pqmesh-control version; pqverify --version
     "$OSSL/bin/openssl" version; "$SW/sbin/swanctl" --version 2>/dev/null || true ;;
@@ -205,7 +248,7 @@ case "$mode" in
     audit_loop & AUDITOR=$!
     PIDS=("$CHARON" "$AGENT" "$AUDITOR"); supervise ;;
   control)
-    control_port; fips_install; init_control; render_conf; start_charon
+    control_port; admin_password; fips_install; init_control; render_conf; start_charon
     agent_args "$CONTROL_STATE/self"
     pqmeshd up "${AGENT_ARGS[@]}" & AGENT=$!
     # The API binds to the overlay address, which the agent assigns: retry.

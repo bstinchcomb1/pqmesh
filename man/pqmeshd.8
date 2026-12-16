@@ -43,9 +43,28 @@ It also repairs what drifts: connections unloaded by hand, a restarted
 charon, the anti\-spoofing rule and the fail\-closed overlay route.
 .SH COMMANDS
 .TP
-.B join \fITOKEN\fB \-\-name \fINODE\fR [\fB\-\-dir \fIDIR\fR] [\fB\-\-token\-file \fIF\fR] [\fB\-\-force\fR]
+.B login \fR[\fILINK\fR] [\fB\-\-name \fINODE\fR]
+Enrol by signing in with the browser: the link comes from
+.BR "pqmesh-control login-link" ;
+a join token works here too.
+With an agent running, it starts the sign-in through the agent and opens the
+browser; otherwise it signs in itself and writes
+.IR DIR/netmap.json .
+The browser returns to
+.I http://localhost:41113/callback
+on this computer.
+The control node's answers are signed with its key, which the link pins
+together with the CA.
+.TP
+.B connect \fR|\fB disconnect
+Connect to or disconnect from the mesh, through the running agent.
+A disconnected device has no tunnels and no routes to subnet routers; the
+choice is kept across restarts.
+.TP
+.B join \fITOKEN\fB \fR[\fB\-\-name \fINODE\fR] [\fB\-\-dir \fIDIR\fR] [\fB\-\-token\-file \fIF\fR] [\fB\-\-force\fR]
 Enrol with a join token from
-.BR "pqmesh-control authkey \-\-create" :
+.BR "pqmesh-control authkey \-\-create"
+(the name defaults to this computer's host name):
 create the node key if there is none, send a certificate request signed with
 the token's one\-time ML\-DSA\-87 key to the control node's join address (TCP,
 direct, no proxy), and write
@@ -80,9 +99,28 @@ into charon once and exit.
 Print the swanctl.conf equivalent of the netmap (for review; pqmeshd itself
 loads configuration over VICI).
 .TP
-.B status
-Show peers and the state of each tunnel.
+.B status \fR[\fB\-\-json\fR]
+Show this device, its peers and the state of each tunnel: through the running
+agent's local API when there is one (no root needed for members of the
+.B pqmesh
+group), otherwise straight from charon.
 .SH FLAGS FOR UP
+.TP
+.BI \-\-local\-api " ADDR"
+The local control API for the CLI and the tray and menu\-bar apps (default
+127.0.0.1:41112;
+.B off
+disables it).
+HTTP on the loopback address with a bearer token; the address and token are in
+.I /run/pqmesh/localapi.json
+(macOS:
+.IR /var/run/pqmesh/ ;
+Windows:
+.IR C:\eProgramData\epqmesh\e ),
+readable by root and the
+.B pqmesh
+group (macOS: admin).
+Requests with another Host header are refused.
 .TP
 .BI \-\-interval " DURATION"
 Long\-poll period (default 10m).

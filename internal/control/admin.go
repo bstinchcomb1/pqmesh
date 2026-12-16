@@ -51,7 +51,13 @@ var errSignIn = errors.New("sign in first")
 // signed-in member of group:admins; without SSO, a device owned by one.
 func (s *Server) adminActor(st *State, r *http.Request, local bool) (string, error) {
 	if local {
-		return "local", nil
+		if s.LocalAdmin == nil {
+			return "local", nil
+		}
+		if !s.LocalAdmin.signedIn(r) {
+			return "", errLocalSignIn
+		}
+		return "local:" + s.LocalAdmin.User, nil
 	}
 	p, err := s.provider()
 	if err != nil {
@@ -111,6 +117,16 @@ func (s *Server) admin(local bool, h func(http.ResponseWriter, *http.Request, ad
 			return
 		}
 		actor, err := s.adminActor(st, r, local)
+		if errors.Is(err, errLocalSignIn) {
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/admin/api/") {
+				http.Redirect(w, r, localLoginPath, http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "sign in", "login": localLoginPath})
+			return
+		}
 		if errors.Is(err, errSignIn) {
 			login := sso.PathLogin + "?return=" + url.QueryEscape(r.URL.RequestURI())
 			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/admin/api/") {
@@ -478,6 +494,9 @@ func (s *Server) adminRoutes(mux *http.ServeMux, local bool) {
 func (s *Server) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.adminRoutes(mux, true)
+	if s.LocalAdmin != nil {
+		s.localAdminRoutes(mux)
+	}
 	mux.Handle("GET /{$}", http.RedirectHandler("/admin/", http.StatusFound))
 	return mux
 }

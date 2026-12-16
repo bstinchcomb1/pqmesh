@@ -51,6 +51,11 @@ type Config struct {
 	SyncGroups bool `json:"sync_groups"`
 	// SessionHours is how long a sign-in lasts (default 8).
 	SessionHours int `json:"session_hours,omitempty"`
+	// DeviceLogin lets people enrol devices by signing in with the browser
+	// (OpenID Connect): the browser returns to DeviceRedirectURI on the device
+	// itself, which must be registered with the IdP for the same client.
+	DeviceLogin       bool   `json:"device_login,omitempty"`
+	DeviceRedirectURI string `json:"device_redirect_uri,omitempty"`
 }
 
 // OIDC configures an OpenID Connect provider (authorization code flow with
@@ -407,4 +412,15 @@ func normaliseUser(s string) (string, error) {
 		return "", fmt.Errorf("the IdP's user name %q is not usable as a pqmesh user name", s)
 	}
 	return u, nil
+}
+
+// DefaultDeviceRedirectURI is where the browser returns on the device.
+const DefaultDeviceRedirectURI = "http://localhost:41113/callback"
+
+// DeviceRedirect returns the device redirect URI in use.
+func (c Config) DeviceRedirect() string {
+	if c.DeviceRedirectURI != "" {
+		return c.DeviceRedirectURI
+	}
+	return DefaultDeviceRedirectURI
 }

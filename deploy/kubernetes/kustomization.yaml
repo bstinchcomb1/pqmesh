@@ -1,0 +1,15 @@
+# pqmesh control server on Kubernetes. Edit config.yaml (at least
+# PQMESH_CONTROL_ENDPOINT), create the admin password Secret, then:
+#   kubectl apply -k deploy/kubernetes
+# Guide: docs/KUBERNETES.md
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pqmesh
+resources:
+  - namespace.yaml
+  - config.yaml
+  - statefulset.yaml
+  - service.yaml
+images:
+  - name: ghcr.io/bstinchcomb1/pqmesh
+    newTag: "0.1.0-preview.1"

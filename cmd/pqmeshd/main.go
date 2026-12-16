@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/bstinchcomb1/pqmesh/internal/agent"
 	"github.com/bstinchcomb1/pqmesh/internal/join"
+	"github.com/bstinchcomb1/pqmesh/internal/localapi"
 	"github.com/bstinchcomb1/pqmesh/internal/netmap"
 	"github.com/bstinchcomb1/pqmesh/internal/ossl"
 	"github.com/bstinchcomb1/pqmesh/internal/swancfg"
@@ -31,12 +33,18 @@ import (
 const usage = `pqmeshd: pqmesh node agent
 
 Usage:
-  pqmeshd join TOKEN --name NODE [--dir DIR]   enrol with a join token (pqmesh-control authkey)
+  pqmeshd login [LINK]                   enrol by signing in with the browser (the link from
+                                         pqmesh-control login-link; a join token works too)
+  pqmeshd join TOKEN [--name NODE]       enrol with a join token (pqmesh-control authkey);
+                                         the name defaults to this computer's host name
   pqmeshd keygen --dir DIR --name NODE   create an ML-DSA-87 key (FIPS provider) and a CSR
   pqmeshd render --dir DIR               print the equivalent swanctl.conf
   pqmeshd apply  --dir DIR               push DIR/netmap.json into charon once
-  pqmeshd up     --dir DIR [flags]       apply, then follow the control server
-  pqmeshd status --dir DIR               show peers and tunnel state
+  pqmeshd up     --dir DIR [flags]       run the agent: apply, then follow the control server
+                                         (not enrolled yet: waits for join / sign-in)
+  pqmeshd status [--json]                show this device, its peers and tunnels
+  pqmeshd connect | disconnect           connect to / disconnect from the mesh
+                                         (through the running agent; kept across restarts)
   pqmeshd install-adapter                Windows: create the pqmesh network adapter (as administrator)
   pqmeshd version
 
@@ -130,6 +138,8 @@ func main() {
 	reauth := fs.Duration("reauth-time", 4*time.Hour, "IKE re-authentication interval (testing; keep the default in production)")
 	rekey := fs.Duration("rekey-time", time.Hour, "CHILD_SA rekey interval (testing; keep the default in production)")
 	tokenFile := fs.String("token-file", "", "join: read the token from this file")
+	localAPI := fs.String("local-api", localapi.DefaultAddr, "up: local control API for the CLI and tray apps (loopback; off = none)")
+	jsonStatus := fs.Bool("json", false, "status: JSON output")
 	force := fs.Bool("force", false, "join: enrol again although DIR/netmap.json exists")
 	var eps, keepUp multi
 	fs.Var(&eps, "endpoint", "endpoint to report, IP[:port] (repeatable)")
@@ -137,7 +147,7 @@ func main() {
 	// "join TOKEN --name N": the flag package stops at the first non-flag
 	// argument, so move a leading token behind the flags.
 	rest := os.Args[2:]
-	if cmd == "join" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+	if (cmd == "join" || cmd == "login") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		rest = append(append([]string{}, rest[1:]...), rest[0])
 	}
 	_ = fs.Parse(rest)
@@ -186,7 +196,7 @@ func main() {
 			die(fmt.Errorf("give the join token: pqmeshd join TOKEN --name NODE (or --token-file F, or PQMESH_JOIN_TOKEN)"))
 		}
 		if *name == "" {
-			die(fmt.Errorf("--name is required (the device name: a-z, 0-9 and '-')"))
+			*name = join.DefaultName() // the computer's host name
 		}
 		if _, err := os.Stat(*nmPath); err == nil && !*force {
 			die(fmt.Errorf("%s exists: this device is already enrolled (--force to enrol again)", *nmPath))
@@ -198,6 +208,71 @@ func main() {
 		m, err := join.Join(ctx, ossl.Default(), tok, *name, *dir)
 		die(err)
 		fmt.Fprintf(os.Stderr, "enrolled as %s (%s); CA matches the token. Start the agent: pqmeshd up --dir %s\n", m.Self.Name, m.Self.OverlayIP, *dir)
+	case "login":
+		// a sign-in link (pqmesh-control login-link), or a join token: both
+		// are "the thing your admin gave you"
+		link := ""
+		if fs.NArg() > 0 {
+			link = fs.Arg(0)
+		}
+		if *name == "" {
+			*name = join.DefaultName()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if link != "" && !join.IsLink(link) { // a join token after all
+			if c, err := localapi.Dial(""); err == nil {
+				die(c.Join(ctx, link, *name))
+				fmt.Fprintf(os.Stderr, "enrolled as %s\n", *name)
+				return
+			}
+			tok, err := join.Parse(link)
+			die(err)
+			m, err := join.Join(ctx, ossl.Default(), tok, *name, *dir)
+			die(err)
+			fmt.Fprintf(os.Stderr, "enrolled as %s (%s)\n", m.Self.Name, m.Self.OverlayIP)
+			return
+		}
+		if c, err := localapi.Dial(""); err == nil { // the running agent signs in
+			u, err := c.Login(ctx, link, *name)
+			die(err)
+			showSignIn(u)
+			for {
+				time.Sleep(2 * time.Second)
+				st, err := c.Status(ctx)
+				die(err)
+				if st.State != localapi.NeedsLogin {
+					fmt.Fprintf(os.Stderr, "signed in: this device is %s (%s)\n", st.Name, st.OverlayIP)
+					return
+				}
+				if st.Login == nil && st.Error != "" {
+					die(errors.New(st.Error))
+				}
+			}
+		}
+		if link == "" {
+			die(fmt.Errorf("give the sign-in link from your administrator: pqmeshd login <link>"))
+		}
+		l, err := join.ParseLink(link)
+		die(err)
+		p, err := join.StartLogin(ctx, ossl.Default(), l, *name, *dir, join.LoginOptions{})
+		die(err)
+		showSignIn(p.URL)
+		m, err := p.Wait(ctx)
+		die(err)
+		fmt.Fprintf(os.Stderr, "signed in: this device is %s (%s). Start the agent: pqmeshd up --dir %s\n", m.Self.Name, m.Self.OverlayIP, *dir)
+	case "connect", "disconnect":
+		c, err := localapi.Dial("")
+		die(err)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if cmd == "connect" {
+			die(c.Connect(ctx))
+			fmt.Println("connected")
+		} else {
+			die(c.Disconnect(ctx))
+			fmt.Println("disconnected: no mesh traffic until 'pqmeshd connect'")
+		}
 	case "install-adapter":
 		die(agent.InstallAdapter())
 		fmt.Printf("network adapter %q ready (Microsoft KM-TEST Loopback Adapter)\n", agent.AdapterName)
@@ -206,6 +281,22 @@ func main() {
 		die(err)
 		fmt.Print(swancfg.SwanctlConf(m, a.Opts))
 	case "status":
+		// through the running agent's local API if there is one (no root
+		// needed for members of the pqmesh group), else straight from charon
+		if c, err := localapi.Dial(""); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			st, err := c.Status(ctx)
+			cancel()
+			if err == nil {
+				if *jsonStatus {
+					b, _ := json.MarshalIndent(st, "", "  ")
+					fmt.Println(string(b))
+				} else {
+					printLocalStatus(st)
+				}
+				return
+			}
+		}
 		m, err := netmap.Load(*nmPath)
 		die(err)
 		st, err := a.Status(m)
@@ -221,7 +312,7 @@ func main() {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s/%s\t%s\n", p.Name, p.Overlay, p.State, p.Endpoint, up, p.BytesIn, p.BytesOut, p.Algorithms)
 		}
 		tw.Flush()
-	case "apply", "up":
+	case "apply":
 		m, err := netmap.Load(*nmPath)
 		die(err)
 		if !*noAddr {
@@ -229,17 +320,40 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		// charon may still be starting (boot, or both services restarted
-		// together): wait for its VICI socket instead of exiting.
-		wait := 30 * time.Second
-		if cmd == "up" {
-			wait = 5 * time.Minute
+		die(applyWhenReady(ctx, a, m, 30*time.Second, log))
+	case "up":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		d := newDaemon(a, *dir, *nmPath, log)
+		if *localAPI != "" && *localAPI != "off" {
+			rnd, err := ossl.Default().Random(32)
+			die(err)
+			go func() {
+				if err := localapi.Serve(ctx, d, *localAPI, localapi.DefaultTokenFile(), localapi.NewToken(rnd)); err != nil {
+					log.Error("local API", "err", err)
+				}
+			}()
 		}
-		die(applyWhenReady(ctx, a, m, wait, log))
-		if cmd == "apply" {
-			return
+		m := d.netmap()
+		if m == nil {
+			log.Info("not enrolled yet: waiting for a join token or a browser sign-in (pqmeshd join / login, or the tray app)")
+			if m = d.waitEnrolled(ctx); m == nil {
+				return
+			}
 		}
-		run(ctx, a, m, *nmPath, *port, *interval, *heal, *antispoof, *autoEP, eps, log)
+		if !*noAddr {
+			if err := agent.EnsureOverlay(m); err != nil {
+				log.Error("overlay address/routes", "err", err)
+			}
+		}
+		if d.isDown() {
+			log.Info("disconnected by the user (pqmeshd connect, or the tray app, to reconnect)")
+		} else {
+			// charon may still be starting (boot, or both services restarted
+			// together): wait for its VICI socket instead of exiting.
+			die(applyWhenReady(ctx, a, m, 5*time.Minute, log))
+		}
+		run(ctx, d, *nmPath, *port, *interval, *heal, *antispoof, *autoEP, eps, log)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -263,12 +377,12 @@ func applyWhenReady(ctx context.Context, a *agent.Agent, m *netmap.NetMap, wait 
 	}
 }
 
-func run(ctx context.Context, a *agent.Agent, m *netmap.NetMap, nmPath string, port int,
+func run(ctx context.Context, d *daemon, nmPath string, port int,
 	interval, heal time.Duration, antispoof string, autoEP bool, eps []string, log *slog.Logger) {
-	cur := make(chan *netmap.NetMap, 1)
-	go healLoop(ctx, a, m, cur, heal, antispoof, log)
+	a := d.a
+	go healLoop(ctx, d, heal, antispoof, log)
 	if len(eps) > 0 || autoEP {
-		go endpointLoop(ctx, m, port, eps, autoEP, log)
+		go endpointLoop(ctx, d, port, eps, autoEP, log)
 	}
 
 	// Follow the control server by long-polling: one request is held open
@@ -276,6 +390,11 @@ func run(ctx context.Context, a *agent.Agent, m *netmap.NetMap, nmPath string, p
 	// to 1 minute so a node on a dead link does not hammer it.
 	backoff := time.Duration(0)
 	for ctx.Err() == nil {
+		if d.isDown() { // disconnected: no tunnel to the control node either
+			sleep(ctx, 2*time.Second)
+			continue
+		}
+		m := d.netmap()
 		began := time.Now()
 		nm, err := agent.Fetch(ctx, m, port, interval)
 		switch {
@@ -298,12 +417,10 @@ func run(ctx context.Context, a *agent.Agent, m *netmap.NetMap, nmPath string, p
 					_ = os.Rename(tmp, nmPath)
 				}
 			}
-			m = nm
-			select { // hand the new netmap to the heal loop
-			case <-cur:
-			default:
+			d.setNetmap(nm) // the heal loop and the local API read it from here
+			if d.isDown() { // disconnected while this netmap was being applied
+				_ = a.Disconnect()
 			}
-			cur <- nm
 		}
 		backoff = 0
 		if time.Since(began) < time.Second { // never spin, whatever the server does
@@ -325,11 +442,21 @@ func sleep(ctx context.Context, d time.Duration) {
 // endpointLoop reports where this node can be reached. The check is local
 // (interface addresses, every 5s); the control server only hears about it
 // when the answer changes, e.g. after a failover to the cellular modem.
-func endpointLoop(ctx context.Context, m *netmap.NetMap, port int, eps []string, autoEP bool, log *slog.Logger) {
+func endpointLoop(ctx context.Context, d *daemon, port int, eps []string, autoEP bool, log *slog.Logger) {
 	var reported []string
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
+		m := d.netmap()
+		if d.isDown() {
+			reported = nil // report again after reconnecting
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			continue
+		}
 		want := eps
 		if len(want) == 0 && autoEP {
 			want = agent.LocalEndpoints(m.OverlayCIDR)
@@ -352,8 +479,8 @@ func endpointLoop(ctx context.Context, m *netmap.NetMap, port int, eps []string,
 
 // healLoop runs independently of the (possibly slow) control server: it
 // restores what local events can break, within one heal interval.
-func healLoop(ctx context.Context, a *agent.Agent, m *netmap.NetMap, cur <-chan *netmap.NetMap,
-	every time.Duration, antispoof string, log *slog.Logger) {
+func healLoop(ctx context.Context, d *daemon, every time.Duration, antispoof string, log *slog.Logger) {
+	a := d.a
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for first := true; ; first = false {
@@ -361,11 +488,13 @@ func healLoop(ctx context.Context, a *agent.Agent, m *netmap.NetMap, cur <-chan 
 			select {
 			case <-ctx.Done():
 				return
-			case nm := <-cur:
-				m = nm
 			case <-t.C:
 			}
 		}
+		if d.isDown() {
+			continue // disconnected by the user: restore nothing
+		}
+		m := d.netmap()
 		if miss, err := a.Missing(m); err != nil {
 			log.Warn("check charon", "err", err)
 		} else if len(miss) > 0 {
@@ -406,4 +535,52 @@ func defaultDir() string {
 		return `C:\pqmesh\etc`
 	}
 	return "/etc/pqmesh"
+}
+
+func printLocalStatus(st localapi.Status) {
+	switch st.State {
+	case localapi.NeedsLogin:
+		fmt.Println("not enrolled: run 'pqmeshd join <token> --name NAME' or 'pqmeshd login', or use the tray app")
+		if st.Login != nil {
+			fmt.Printf("sign-in waiting in the browser: %s\n", st.Login.URL)
+		}
+		return
+	case localapi.Disconnected:
+		fmt.Printf("%s  %s  DISCONNECTED ('pqmeshd connect' to reconnect)\n", st.Name, st.OverlayIP)
+		return
+	}
+	ctl := "control node: tunnel up"
+	if !st.ControlUp {
+		ctl = "control node: not connected yet"
+	}
+	fmt.Printf("%s  %s  %s  (%s)\n", st.Name, st.OverlayIP, st.State, ctl)
+	if st.Error != "" {
+		fmt.Printf("problem: %s\n", st.Error)
+	}
+	if len(st.Peers) > 0 {
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "\nPEER\tOVERLAY\tSTATE\tENDPOINT\tROUTES\tALGORITHMS")
+		for _, p := range st.Peers {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.OverlayIP, p.State, dashIfEmpty(p.Endpoint), dashIfEmpty(strings.Join(p.Routes, ",")), dashIfEmpty(p.Algorithms))
+		}
+		tw.Flush()
+	}
+	if len(st.DNS) > 0 {
+		fmt.Printf("split DNS: %s\n", strings.Join(st.DNS, ", "))
+	}
+}
+
+func dashIfEmpty(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func showSignIn(u string) {
+	if openBrowser(u) {
+		fmt.Fprintf(os.Stderr, "Your browser is opening to sign in. If it does not, open:\n\n  %s\n\n", u)
+	} else {
+		fmt.Fprintf(os.Stderr, "Open this in a browser on this computer to sign in:\n\n  %s\n\n", u)
+	}
 }

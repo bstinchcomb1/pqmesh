@@ -5,6 +5,7 @@ package join
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,5 +46,12 @@ func TestLimiter(t *testing.T) {
 	}
 	if !l.allow("192.0.2.1", now.Add(61*time.Second)) {
 		t.Fatal("not reset after a minute")
+	}
+}
+
+func TestDefaultName(t *testing.T) {
+	n := DefaultName()
+	if n == "" || len(n) > 63 || strings.Trim(n, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" || n[0] == '-' {
+		t.Fatalf("DefaultName() = %q", n)
 	}
 }

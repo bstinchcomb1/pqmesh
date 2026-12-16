@@ -74,7 +74,7 @@ COPY man/*.8 /usr/local/share/man/man8/
 ENV PQMESH_OPENSSL=/opt/pqmesh/openssl \
     OPENSSL_CONF=/opt/pqmesh/openssl/ssl/openssl.cnf \
     PATH=/opt/pqmesh/strongswan/sbin:/opt/pqmesh/openssl/bin:$PATH
-VOLUME ["/var/lib/pqmesh"]
+VOLUME ["/var/lib/pqmesh", "/var/lib/pqmesh-control"]
 # Unhealthy == not compliant: pqverify exits non-zero on any FAIL.
 # Cheap liveness check (no network traffic, no self-tests); the full pqverify
 # audit runs inside the container every PQMESH_AUDIT_INTERVAL (default 15m)

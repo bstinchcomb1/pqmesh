@@ -1,10 +1,18 @@
 name: ci
 
+# Heavy jobs cost many Actions minutes on a private repository, so they run
+# only by hand (Actions > Run workflow) or for a release tag; run the labs
+# locally instead (lab/README.md).
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -49,6 +57,7 @@ jobs:
 
   lab:
     name: lab (${{ matrix.dataplane }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -119,6 +128,7 @@ jobs:
 
   opengear-armv7:
     name: Opengear CM8100 simulator (real ARMv7 binaries under QEMU)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

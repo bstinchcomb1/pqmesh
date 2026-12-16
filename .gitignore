@@ -5,3 +5,6 @@ dist/
 third_party/_src/
 /validation/
 /bin-dev/
+/pqmeshd
+/pqmesh-control
+/pqverify

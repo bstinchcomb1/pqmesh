@@ -27,12 +27,14 @@ docker logs pqmesh-control 2>&1 | grep 'pqmesh-control:'   # "serving on 100.96.
 ```
 
 It creates an ML-DSA-87 root CA and the control node, and serves the control API
-inside the mesh. If TCP 8080 is already in use on the host, add
+inside the mesh. (On Kubernetes, see [KUBERNETES.md](KUBERNETES.md); every setting is in
+[CONFIGURATION.md](CONFIGURATION.md). Add `-e PQMESH_ADMIN_PASSWORD_FILE=…` to put the
+web UI behind the local admin password.) If TCP 8080 is already in use on the host, add
 `-e PQMESH_CONTROL_PORT=<port>` the first time you start it.
 
 Below, `ctl` stands for `docker exec pqmesh-control pqmesh-control`.
 
-## 2. Make a join token
+## 2. Make a join token (or turn on sign-in)
 
 ```bash
 ctl authkey --create --expires 1h           # one device, valid for an hour
@@ -41,6 +43,19 @@ ctl authkey --create --reusable --expires 168h --tag tag:servers   # many device
 
 The token is printed once. Treat it like a password: whoever has it can enrol
 a device until it is used or expires (`ctl authkey --list`, `--revoke ID`).
+
+**Or let people sign in** with your identity provider (OpenID Connect: Entra ID, Okta,
+Google, Keycloak, ...): configure it once ([SSO.md](SSO.md)), then hand out one link that
+holds no secret:
+
+```bash
+ctl sso oidc --issuer https://login.example.com/... --client-id pqmesh --client-secret-file /path
+ctl sso device-login --on
+ctl login-link                               # pqml1....: put it on your intranet
+```
+
+People paste the link into pqmesh (`pqmeshd login <link>`, or the app), sign in, and
+their device is theirs, with their groups' access.
 
 ## 3. Join devices
 
@@ -58,7 +73,7 @@ docker run -d --name pqmesh --restart unless-stopped --network host \
 
 ```bash
 sudo ./install.sh
-sudo pqmeshd join '<token>' --dir /etc/pqmesh --name web-2
+sudo pqmeshd join '<token>' --dir /etc/pqmesh   # named after the host; --name to choose
 sudo systemctl start pqmesh-charon pqmeshd
 ```
 
@@ -73,6 +88,7 @@ powershell -ExecutionPolicy Bypass -File C:\pqmesh\start.ps1
 
 See [WINDOWS.md](WINDOWS.md) for what the installer changes on the PC.
 
+`pqmeshd disconnect` and `pqmeshd connect` turn a device off and on the mesh.
 Check a device with `ctl devices`, and on the device with `pqmeshd status` and
 `pqverify` (Docker: `docker exec pqmesh pqmesh-entrypoint verify`).
 

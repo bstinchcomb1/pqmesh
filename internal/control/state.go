@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -699,6 +700,28 @@ func (s *State) dnsFor(m *netmap.NetMap) []netmap.DNSRoute {
 // SetRoutes sets the networks a device routes to (it becomes a subnet
 // router). Routes may not overlap the overlay range or another device's
 // routes. Access to them is granted by rules whose --dst names a network.
+// SetEndpoints replaces the addresses (IP or IP:port) where peers dial a
+// device, e.g. the control node's public or load-balancer address. It
+// reports whether anything changed; an unchanged list is not saved.
+func (s *State) SetEndpoints(name string, eps []string) (bool, error) {
+	for _, e := range eps {
+		if err := ValidateEndpoint(e); err != nil {
+			return false, err
+		}
+	}
+	n := s.Nodes[name]
+	if n == nil {
+		return false, fmt.Errorf("no device %q", name)
+	}
+	if slices.Equal(n.Endpoints, eps) {
+		return false, nil
+	}
+	return true, s.mutate(func() error {
+		s.Nodes[name].Endpoints = append([]string(nil), eps...)
+		return nil
+	})
+}
+
 func (s *State) SetRoutes(name string, routes []netip.Prefix) error {
 	for _, r := range routes {
 		if err := netmap.ValidateRoute(r, s.CIDR); err != nil {

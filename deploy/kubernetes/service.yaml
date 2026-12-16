@@ -1,0 +1,31 @@
+# What devices reach: IKE (UDP 500), NAT-T and ESP-in-UDP (UDP 4500) and the
+# join listener (TCP 7444). The load balancer's NAT is fine: IKE detects it
+# and moves all traffic to UDP 4500. Local keeps the devices' real source
+# addresses. If your load balancer cannot mix UDP and TCP on one Service,
+# split join into its own Service with the same IP (see docs/KUBERNETES.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: pqmesh-control
+  labels: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+  ports:
+    - {name: ike, port: 500, targetPort: ike, protocol: UDP}
+    - {name: natt, port: 4500, targetPort: natt, protocol: UDP}
+    - {name: join, port: 7444, targetPort: join, protocol: TCP}
+---
+# The admin web UI, inside the cluster only: kubectl port-forward, or an
+# Ingress with TLS (ingress.example.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: pqmesh-admin
+  labels: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+  ports:
+    - {name: admin, port: 8081, targetPort: admin, protocol: TCP}

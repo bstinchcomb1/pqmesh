@@ -1,11 +1,11 @@
 name: docker
 
+# Heavy jobs cost many Actions minutes on a private repository, so they run
+# only by hand (Actions > Run workflow) or for a release tag; run the labs
+# locally instead (lab/README.md).
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    paths: ['deploy/docker/**', 'third_party/**', 'cmd/**', 'internal/**', 'go.mod']
   workflow_dispatch:
 
 permissions:

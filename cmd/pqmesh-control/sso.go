@@ -26,6 +26,11 @@ const ssoHelp = `Subcommands:
   map   --idp-group VALUE --group group:NAME   map an IdP group to a pqmesh group
   unmap --idp-group VALUE
   set   [--group-prefix P] [--sync-groups=true|false] [--session-hours N]
+  device-login --on|--off [--redirect-uri URI]
+                            let people enrol devices by signing in with the browser
+                            (OpenID Connect; register http://localhost:41113/callback
+                            as a redirect URI of the same client), then hand out
+                            'pqmesh-control login-link'
   sp-metadata               print this service provider's SAML metadata (give it to the IdP)
   off                       turn SSO off (the CLI and the local web UI keep working)
 
@@ -71,6 +76,9 @@ func cmdSSO(c *cli) error {
 		scopes, uAttrs, gAttrs, eAttrs multi
 	)
 	c.json = fs.Bool("json", false, "show: JSON output")
+	_ = fs.Bool("on", false, "device-login: turn browser sign-in for devices on")
+	_ = fs.Bool("off", false, "device-login: turn it off")
+	redirect := fs.String("redirect-uri", "", "device-login: where the browser returns on the device (default "+sso.DefaultDeviceRedirectURI+")")
 	fs.Var(&scopes, "scope", "oidc: scope to request (repeatable; default openid email profile)")
 	fs.Var(&uAttrs, "username-attr", "saml: attribute for the user name, tried in order (repeatable)")
 	fs.Var(&gAttrs, "group-attr", "saml: attribute with groups (repeatable; default isMemberOf, memberOf)")
@@ -222,6 +230,28 @@ func cmdSSO(c *cli) error {
 			return err
 		}
 		return ssoShow(c, cfg)
+	case "device-login":
+		on, off := flagSet(fs, "on"), flagSet(fs, "off")
+		if on == off {
+			return usagef("sso device-login: give --on or --off")
+		}
+		if on && cfg.Mode != "oidc" {
+			return errors.New("browser sign-in for devices needs OpenID Connect: configure it first (pqmesh-control sso oidc ...)")
+		}
+		cfg.DeviceLogin = on
+		if *redirect != "" {
+			cfg.DeviceRedirectURI = *redirect
+		}
+		if err := save("sso-device-login", map[string]any{"on": on, "redirect_uri": cfg.DeviceRedirect()}); err != nil {
+			return err
+		}
+		if on {
+			fmt.Printf("device sign-in on: register %s as a redirect URI of client %q at the IdP,\n", cfg.DeviceRedirect(), cfg.OIDC.ClientID)
+			fmt.Println("then give people the link from 'pqmesh-control login-link'. Only people in a mapped group can enrol.")
+		} else {
+			fmt.Println("device sign-in off: devices enrol with join tokens only")
+		}
+		return nil
 	case "sp-metadata":
 		if cfg.Mode != "saml" {
 			return errors.New("SAML is not configured (pqmesh-control sso saml --idp-metadata FILE)")

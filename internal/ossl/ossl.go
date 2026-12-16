@@ -385,3 +385,26 @@ func (t Tool) VerifyCert(caPEM, certPEM []byte) error {
 	}
 	return nil
 }
+
+// CSRPublicKey returns the public key of a certificate request (PEM) after
+// checking the request's self-signature.
+func (t Tool) CSRPublicKey(csrPEM []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "pqmesh-csr-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(dir+"/r.pem", csrPEM, 0o600); err != nil {
+		return nil, err
+	}
+	out, err := t.Run("req", "-in", dir+"/r.pem", "-noout", "-verify", "-pubkey")
+	if err != nil {
+		return nil, fmt.Errorf("certificate request: %v", err)
+	}
+	b := strings.Index(out, "-----BEGIN PUBLIC KEY-----")
+	e := strings.Index(out, "-----END PUBLIC KEY-----")
+	if b < 0 || e < b {
+		return nil, fmt.Errorf("no public key in the certificate request")
+	}
+	return []byte(out[b:e+len("-----END PUBLIC KEY-----")] + "\n"), nil
+}

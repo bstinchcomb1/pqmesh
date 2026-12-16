@@ -151,6 +151,8 @@ There are two data planes ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | Control node, join tokens, Linux/Docker/Windows devices, access, internal networks |
 | [INSTALL.md](docs/INSTALL.md) | Tarball, Docker and source installs; enrolment |
+| [CONFIGURATION.md](docs/CONFIGURATION.md) | Every environment variable, flag, stored setting and file path |
+| [KUBERNETES.md](docs/KUBERNETES.md) | The control server on Kubernetes (StatefulSet, load balancer, admin password) |
 | [ROUTES.md](docs/ROUTES.md) | Subnet routers and split DNS: internal web apps with their own certificates |
 | [WINDOWS.md](docs/WINDOWS.md) | The experimental Windows client |
 | [OPERATIONS.md](docs/OPERATIONS.md) | Users, groups, ACLs, scripting, web UI, removing nodes, CA key, monitoring, upgrades, troubleshooting |

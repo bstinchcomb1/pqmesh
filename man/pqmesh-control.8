@@ -71,6 +71,15 @@ the device's request; the state keeps only the public half.
 .B authkey \fR[\fB\-\-list\fR] [\fB\-\-json\fR] | \fB\-\-revoke\fR \fIID\fR
 List join keys (state, uses, expiry) or revoke one.
 .TP
+.B login\-link \fR[\fB\-\-endpoint\fR \fIHOST:PORT\fR]
+Print the sign\-in link people give to
+.B pqmeshd login
+or the pqmesh app to enrol by signing in with the browser.
+It names the join listener and pins the CA and the control node's key; it
+holds no secret.
+Turn it on with
+.BR "sso device\-login \-\-on" .
+.TP
 .B sign \fB\-\-csr\fR \fIFILE\fR \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR]]... [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-owner\fR \fIUSER\fR] [\fB\-\-ike\-port\fR \fIN\fR]
 Enrol a device from the CSR made by
 .BR "pqmeshd keygen" .
@@ -149,7 +158,7 @@ Create a group, describe it, or change its members.
 List groups, show members, or remove a group (refused while a rule uses it,
 and for group:admins).
 .TP
-.B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR] [\fB\-\-route\fR \fINET\fR|\-]... [\fB\-\-add\-route\fR \fINET\fR] [\fB\-\-remove\-route\fR \fINET\fR]
+.B device \fB\-\-name\fR \fIDEVICE\fR [\fB\-\-owner\fR \fIUSER\fR|\-] [\fB\-\-tag\fR tag:\fIt\fR]... [\fB\-\-add\-tag\fR \fIt\fR] [\fB\-\-remove\-tag\fR \fIt\fR] [\fB\-\-route\fR \fINET\fR|\-]... [\fB\-\-add\-route\fR \fINET\fR] [\fB\-\-remove\-route\fR \fINET\fR] [\fB\-\-endpoint\fR \fIIP\fR[:\fIport\fR]|\-]...
 Set a device's owner, device groups and routed networks; with no changes, show
 the device (including the networks it reaches).
 .B \-\-route
@@ -160,6 +169,11 @@ names the network.
 On Linux and in the Docker image the router turns on IP forwarding and
 forwards and masquerades the traffic (iptables rules with the comment
 .IR pqmesh\-route ).
+.B \-\-endpoint
+replaces where peers dial the device, e.g. the control node's new public or
+load\-balancer address (the Docker image re\-applies
+.B PQMESH_CONTROL_ENDPOINT
+on every start).
 .TP
 .B acl \fB\-\-src\fR \fISEL\fR... \fB\-\-dst\fR \fISEL\fR... [\fB\-\-port\fR \fISVC\fR]... [\fB\-\-rule\-name\fR \fITEXT\fR]
 Add an access rule.
@@ -239,6 +253,17 @@ least 2048 bits); none, HMAC and anything else are refused.
 .B \-\-jwks\-file
 pins the IdP's keys instead of fetching them.
 .TP
+.B sso device\-login \fB\-\-on\fR|\fB\-\-off\fR [\fB\-\-redirect\-uri\fR \fIURI\fR]
+Let people enrol devices by signing in with the browser (OpenID Connect, the
+same client): register
+.I http://localhost:41113/callback
+as a redirect URI at the IdP, then hand out
+.BR login\-link .
+The browser returns to the device itself; the device hands the code to the join
+listener, signed with its new key; the control node redeems it, checks the ID
+token in the FIPS provider and enrols the device owned by that person.
+Only people in a mapped group (or existing users) may enrol.
+.TP
 .B sso saml \fB\-\-idp\-metadata\fR \fIFILE\fR [\fB\-\-idp\-entity\-id\fR \fIID\fR] [\fB\-\-entity\-id\fR \fIID\fR] [\fB\-\-public\-url\fR \fIURL\fR] [\fB\-\-username\-attr\fR \fIA\fR]... [\fB\-\-group\-attr\fR \fIA\fR]... [\fB\-\-email\-attr\fR \fIA\fR]...
 Web Browser SSO profile: HTTP\-Redirect request, HTTP\-POST response.
 The Response, the assertion or both must be signed (RSA, RSA\-PSS or ECDSA
@@ -288,6 +313,18 @@ or
 .B off
 disables it) answers enrolments with join tokens on the underlay: one request
 type, signed with a join key, size\- and rate\-limited.
+.B \-\-admin\-listen
+(default 127.0.0.1:8081, environment
+.BR PQMESH_ADMIN_LISTEN )
+serves the web UI to local users. Without an admin password it must be a
+loopback address and is open to anyone with a shell on the host. With
+.B PQMESH_ADMIN_PASSWORD
+or
+.B \-\-admin\-password\-file
+it asks for the local admin's username
+.RB ( \-\-admin\-user ,
+default admin) and password first, and may listen on any address, e.g.
+0.0.0.0:8081 behind a Kubernetes Ingress.
 Renews certificates
 .B \-\-renew\-before
 expiry.
@@ -357,6 +394,24 @@ and the control node's own agent.
 disables the admin web UI and its API (same as
 .BR \-\-web\-ui=false );
 the CLI keeps working.
+.TP
+.B PQMESH_ADMIN_PASSWORD\fR, \fBPQMESH_ADMIN_PASSWORD_FILE
+The local admin account's password (at least 12 characters), or a file
+holding it; turns the account on.
+.B serve
+removes the variable from its environment after reading it.
+.TP
+.B PQMESH_ADMIN_USER
+The local admin's username (default admin).
+.TP
+.B PQMESH_ADMIN_LISTEN
+Admin listener address; see
+.BR serve .
+.TP
+.B PQMESH_JOIN_LISTEN
+Join listener address (default :7444; off disables it).
+.PP
+Every variable, including the Docker image's: docs/CONFIGURATION.md.
 .SH FILES
 .TP
 .I /var/lib/pqmesh-control/state.json

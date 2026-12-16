@@ -17,6 +17,7 @@
 #       LAN behind node-b, reached by name from node-a with full TLS checks
 #   12. Enrolment with a join token (pqmeshd join): single use, revocation,
 #       and a token whose CA fingerprint was altered
+#   13. The local API (CLI, tray apps): status, disconnect, connect
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LAB=${LAB_DIR:-/tmp/pqmesh-lab}
@@ -358,6 +359,23 @@ ctl authkey --revoke "$id3" >/dev/null
 out=$(joinas "$tok3" joiner4 "$J"3)
 if grep -q 'refused' <<<"$out"; then pass "a revoked token is refused"; else fail "revoked token: $out"; fi
 ctl remove --name joiner >/dev/null 2>&1
+
+echo "== 13. local API: status, disconnect and connect (what the tray apps use)"
+pqd() { in_node node-a env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmeshd" "$@" 2>&1; }
+st=$(pqd status --json)
+if [ "$(jq -r .state <<<"$st")" = connected ] && [ "$(jq -r .control_up <<<"$st")" = true ]; then
+  pass "pqmeshd status through the local API: connected, control tunnel up, $(jq -r '.peers | length' <<<"$st") peers"
+else fail "local API status: $st"; fi
+pqd disconnect >/dev/null
+if [ "$(jq -r .state <<<"$(pqd status --json)")" = disconnected ] && [ -z "$(conns node-a)" ] && ! ping_ok node-a node-b &&
+   [ -f "$LAB/node-a/disconnected" ]; then
+  pass "disconnect: every pqmesh connection unloaded, no traffic, and the choice is remembered"
+else fail "disconnect: conns='$(conns node-a)' state=$(jq -r .state <<<"$(pqd status --json)")"; fi
+sleep 5
+if [ -z "$(conns node-a)" ]; then pass "the heal loop leaves a disconnected device alone"; else fail "the agent reconnected by itself: $(conns node-a)"; fi
+pqd connect >/dev/null
+if wait_for 20 ping_ok node-a node-b && [ ! -f "$LAB/node-a/disconnected" ]; then pass "connect: tunnels and traffic are back"
+else fail "connect did not restore traffic"; fi
 
 echo; echo "Scenario summary"; printf '%s\n' "${RESULTS[@]}"
 f=$(printf '%s\n' "${RESULTS[@]}" | grep -c '^FAIL'); echo "$((${#RESULTS[@]} - f)) passed, $f failed"

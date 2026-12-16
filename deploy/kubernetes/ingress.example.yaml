@@ -1,0 +1,22 @@
+# Optional: publish the admin web UI through your Ingress controller, with
+# TLS. Not part of kustomization.yaml; edit the host and TLS secret, then
+#   kubectl apply -n pqmesh -f deploy/kubernetes/ingress.example.yaml
+# The UI still asks for the local admin password (and, once SSO is set up,
+# you can manage from inside the mesh instead).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pqmesh-admin
+  labels: {app.kubernetes.io/name: pqmesh, app.kubernetes.io/component: control}
+spec:
+  tls:
+    - hosts: [pqmesh-admin.example.com]
+      secretName: pqmesh-admin-tls
+  rules:
+    - host: pqmesh-admin.example.com
+      http:
+        paths:
+          - path: /admin
+            pathType: Prefix
+            backend:
+              service: {name: pqmesh-admin, port: {name: admin}}

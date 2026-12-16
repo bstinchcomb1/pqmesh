@@ -8,6 +8,23 @@ All notable changes to this project are documented here. The format follows
 
 First public preview.
 
+### Added
+- Kubernetes deployment of the control server (`deploy/kubernetes/`, docs/KUBERNETES.md):
+  single-replica StatefulSet with a persistent volume, a LoadBalancer Service for IKE, NAT-T
+  and joins, readiness tied to the pqverify audit (fail closed), separate liveness.
+- Local admin account for the admin listener: `PQMESH_ADMIN_PASSWORD` or
+  `PQMESH_ADMIN_PASSWORD_FILE` (and `PQMESH_ADMIN_USER`, `PQMESH_ADMIN_LISTEN`, matching
+  `serve` flags). With it set, the listener may bind beyond loopback; sessions are
+  HttpOnly/SameSite=Strict cookies, sign-ins are rate-limited and audited, and the password
+  never reaches a child process's environment.
+- `pqmesh-control device --endpoint`; the image re-applies `PQMESH_CONTROL_ENDPOINT` on
+  every start. The control state directory is a declared volume.
+- docs/CONFIGURATION.md: every environment variable, flag, stored setting and path.
+
+### Changed
+- CI: heavy jobs (labs, emulated ARM build, Docker, macOS, CodeQL, soak) run only by hand
+  or for release tags; Dependabot runs monthly.
+
 ### Fixed
 - `lab/sso-interop.sh` stops the servers it starts (the libipsec CI job hung for hours
   after every check had passed); CI jobs and long steps have timeouts.
@@ -22,6 +39,16 @@ First public preview.
   is off.
 
 ### Added
+- Browser sign-in to enrol: with OpenID Connect configured, `pqmesh-control sso
+  device-login --on` and `pqmesh-control login-link` give people a link; `pqmeshd login
+  <link>` (or the app) opens the browser, the IdP returns to the device's own
+  `localhost:41113`, and the device is enrolled as theirs. Requests are signed with the
+  device's new key, answers with the control node's key (pinned by the link with the CA).
+- A local control API in the agent (loopback HTTP, token file readable by the `pqmesh`
+  group) for the CLI and the coming tray and menu-bar apps: status, connect, disconnect,
+  join, sign-in. `pqmeshd connect | disconnect` (kept across restarts); `pqmeshd status`
+  works without root. The agent starts before enrolment and waits for a join or sign-in.
+- Device names default to the computer's host name.
 - Join tokens: `pqmesh-control authkey --create` prints a token and `pqmeshd join <token>
   --name N` enrols the device (Docker: `PQMESH_JOIN_TOKEN`; Windows: `install.ps1 -Join`).
   The token carries a one-time ML-DSA-87 key that signs the request (the control node
