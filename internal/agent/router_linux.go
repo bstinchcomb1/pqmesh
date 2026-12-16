@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/bstinchcomb1/pqmesh/internal/iptables"
 	"github.com/bstinchcomb1/pqmesh/internal/netmap"
 )
 
@@ -67,13 +68,17 @@ func EnsureRouter(m *netmap.NetMap) (bool, error) {
 		}
 	}
 	for _, r := range want {
-		if exec.Command("iptables", append([]string{"-t", r.table, "-C", r.chain}, r.args...)...).Run() == nil {
+		ipt, err := iptables.For(r.table)
+		if err != nil {
+			return changed, err
+		}
+		if exec.Command(ipt, append([]string{"-t", r.table, "-C", r.chain}, r.args...)...).Run() == nil {
 			continue
 		}
 		// first in the chain: ahead of a DROP policy's rules (Docker, appliances)
 		add := append([]string{"-t", r.table, "-I", r.chain, "1"}, r.args...)
-		if out, err := exec.Command("iptables", add...).CombinedOutput(); err != nil {
-			return changed, fmt.Errorf("iptables %s: %v: %s", strings.Join(add, " "), err, out)
+		if out, err := exec.Command(ipt, add...).CombinedOutput(); err != nil {
+			return changed, fmt.Errorf("%s %s: %v: %s", ipt, strings.Join(add, " "), err, out)
 		}
 		changed = true
 	}
@@ -87,12 +92,16 @@ func EnsureRouter(m *netmap.NetMap) (bool, error) {
 	ov := m.OverlayCIDR.String()
 	// withdraw rules of routes this node no longer has
 	for _, tc := range [][2]string{{"filter", "FORWARD"}, {"nat", "POSTROUTING"}} {
-		out, err := exec.Command("iptables", "-t", tc[0], "-S", tc[1]).Output()
+		ipt, err := iptables.For(tc[0])
 		if err != nil {
 			if len(want) == 0 {
-				return changed, nil // no iptables here and nothing to route
+				return changed, nil // no usable iptables here and nothing to route
 			}
-			return changed, fmt.Errorf("iptables -t %s -S %s: %v", tc[0], tc[1], err)
+			return changed, err
+		}
+		out, err := exec.Command(ipt, "-t", tc[0], "-S", tc[1]).Output()
+		if err != nil {
+			return changed, fmt.Errorf("%s -t %s -S %s: %v", ipt, tc[0], tc[1], err)
 		}
 		for _, line := range strings.Split(string(out), "\n") {
 			if !strings.HasPrefix(line, "-A "+tc[1]+" ") || !strings.Contains(line, RouterComment) {
@@ -114,8 +123,8 @@ func EnsureRouter(m *netmap.NetMap) (bool, error) {
 				continue
 			}
 			del := append([]string{"-t", tc[0], "-D", tc[1]}, args...)
-			if out, err := exec.Command("iptables", del...).CombinedOutput(); err != nil {
-				return changed, fmt.Errorf("iptables %s: %v: %s", strings.Join(del, " "), err, out)
+			if out, err := exec.Command(ipt, del...).CombinedOutput(); err != nil {
+				return changed, fmt.Errorf("%s %s: %v: %s", ipt, strings.Join(del, " "), err, out)
 			}
 			changed = true
 		}

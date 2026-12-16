@@ -17,7 +17,10 @@ Choose an install method:
 * Linux kernel with TUN (`/dev/net/tun`) for the default userspace data plane, or with
   XFRM, ESP and AES-GCM (`CONFIG_INET_ESP`, `CONFIG_CRYPTO_GCM`) for the kernel data
   plane. See [PERFORMANCE.md](PERFORMANCE.md) for which to choose.
-* `iproute2` and `iptables` (the nftables-backed `iptables` is fine).
+* `iproute2` and `iptables`. The nftables-backed one (`iptables-nft`) is preferred, and the
+  `.rpm` pulls it in: the anti-spoofing rule lives in the `raw` table, which the legacy
+  iptables can only use if its kernel module is loaded (a container can't load it).
+  `pqmeshd` uses whichever of `iptables`, `iptables-nft` and `iptables-legacy` works.
 * UDP reachability between nodes on their NAT-T port: 4500 by default, or a custom
   port such as 4511 on Opengear appliances whose own IPsec holds 4500.
 * Accurate time (NTP), because certificates are validated.
