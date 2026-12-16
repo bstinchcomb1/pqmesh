@@ -69,6 +69,9 @@ OPENSSL_CONF=/dev/null /opt/pqmesh/openssl/bin/openssl fipsinstall -module /opt/
 
 echo ">>> /etc/pqmesh"
 install -d -m 0700 /etc/pqmesh
+# report this host's addresses so peers can dial it, as the Windows and
+# macOS clients do (edit to add --keep-up etc.; kept on reinstall)
+[ -f /etc/pqmesh/pqmeshd.env ] || echo 'PQMESHD_ARGS=--auto-endpoints' > /etc/pqmesh/pqmeshd.env
 sed -e "s|@KERNEL@|$KERNEL|" -e "s|@PORT@|$IKE_PORT|" -e "s|@PORT_NATT@|$NATT_PORT|" \
     -e "s|@RUNDIR@|/run/pqmesh|" -e "s|@RTABLE@|220|" -e "s|@MTU@|$MTU|" -e "s|@MSS@|$((MTU - 40))|" \
     /opt/pqmesh/strongswan.conf.in >/etc/pqmesh/strongswan.conf

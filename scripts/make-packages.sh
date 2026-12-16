@@ -32,6 +32,7 @@ for f in LICENSE NOTICE SOURCE-OFFER.md README.md; do install -m 0644 "$SRC/$f" 
 sed -e "s|@KERNEL@|kernel-libipsec kernel-netlink|" -e "s|@PORT@|500|" -e "s|@PORT_NATT@|4500|" \
     -e "s|@RUNDIR@|/run/pqmesh|" -e "s|@RTABLE@|220|" -e "s|@MTU@|1400|" -e "s|@MSS@|1360|" \
     "$R/opt/pqmesh/strongswan.conf.in" > "$R/etc/pqmesh/strongswan.conf"
+echo 'PQMESHD_ARGS=--auto-endpoints' > "$R/etc/pqmesh/pqmeshd.env"   # as the Windows and macOS clients
 
 POSTINST='getent group pqmesh >/dev/null || groupadd --system pqmesh
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then usermod -aG pqmesh "$SUDO_USER" || true; fi
@@ -64,7 +65,7 @@ Description: post-quantum mesh VPN (CNSA 2.0, FIPS 140-3 provider)
  the OpenSSL FIPS provider. This package is the device client: after
  installing, run "sudo pqmeshd join <token>".
 CTL
-printf '/etc/pqmesh/strongswan.conf\n/etc/xdg/autostart/pqmesh-tray.desktop\n' > "$D/DEBIAN/conffiles"
+printf '/etc/pqmesh/strongswan.conf\n/etc/pqmesh/pqmeshd.env\n/etc/xdg/autostart/pqmesh-tray.desktop\n' > "$D/DEBIAN/conffiles"
 printf '#!/bin/sh\nset -e\n[ "$1" = configure ] || exit 0\n%s\n' "$POSTINST" > "$D/DEBIAN/postinst"
 printf '#!/bin/sh\n[ "$1" = remove ] || [ "$1" = purge ] || exit 0\n%s\nexit 0\n' "$PRERM" > "$D/DEBIAN/prerm"
 printf '#!/bin/sh\n[ "$1" = purge ] && rm -rf /etc/pqmesh /opt/pqmesh/openssl/ssl/fipsmodule.cnf\nexit 0\n' > "$D/DEBIAN/postrm"
@@ -122,6 +123,7 @@ fi
 %doc /usr/share/doc/pqmesh
 %dir %attr(0700,root,root) /etc/pqmesh
 %config(noreplace) /etc/pqmesh/strongswan.conf
+%config(noreplace) /etc/pqmesh/pqmeshd.env
 SPEC
 rpmbuild -bb --quiet --define "_topdir $T" "$T/SPECS/pqmesh.spec" >/dev/null
 cp "$T"/RPMS/*/*.rpm "$OUT/"

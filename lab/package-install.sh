@@ -20,11 +20,19 @@ run_one() { # name image setup install remove pkgfile
     fail "$name: cannot build a $image image with systemd"; return
   fi
   docker rm -f "$c" >/dev/null 2>&1
-  docker run -d --name "$c" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+  # systemd in a container: its own cgroup namespace on cgroup v2 hosts,
+  # the host's cgroup tree on cgroup v1 hosts
+  local cg=(--cgroupns=private)
+  [ -f /sys/fs/cgroup/cgroup.controllers ] || cg=(--cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw)
+  docker run -d --name "$c" --privileged "${cg[@]}" \
       --tmpfs /run --tmpfs /run/lock -v "$DIST:/dist:ro" "pqmesh-pkgtest-$name" >/dev/null
   for _ in $(seq 60); do
     s=$(docker exec "$c" systemctl is-system-running 2>/dev/null); [ "$s" = running ] || [ "$s" = degraded ] && break; sleep 1
   done
+  if [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" != true ]; then
+    fail "$name: the container's systemd did not stay up: $(docker logs "$c" 2>&1 | tail -5 | tr '\n' ' ')"
+    docker rm -f "$c" >/dev/null; return
+  fi
   on() { docker exec "$c" bash -c "$*"; }
   on "useradd -m bob" >/dev/null 2>&1
   if on "SUDO_USER=bob $install /dist/$(basename "$pkg")" >/tmp/"$c".log 2>&1; then pass "$name: package installs"
