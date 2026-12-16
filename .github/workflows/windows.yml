@@ -1,0 +1,135 @@
+name: windows
+# The Windows client end to end: the installer is cross-built on Linux, then
+# installed on a Windows runner, enrolled from a bundle signed on the spot,
+# checked (services, adapter, split DNS, connect/disconnect, pqverify) and
+# uninstalled.
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths: ['cmd/**', 'internal/**', 'third_party/**', 'deploy/windows/**', 'scripts/build-windows-installer.sh', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['cmd/**', 'internal/**', 'third_party/**', 'deploy/windows/**', 'scripts/build-windows-installer.sh', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: installer (cross-built)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison gcc-mingw-w64-x86-64 nsis zip
+      - name: cache the MinGW build of OpenSSL and strongSwan
+        uses: actions/cache@v4
+        with:
+          path: |
+            _build/windows/pqmesh/openssl
+            _build/windows/pqmesh/strongswan
+          key: windows-native-${{ hashFiles('third_party/**') }}
+      - name: installer
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then v=$GITHUB_REF_NAME; else v=0.1.0-dev.${{ github.run_number }}; fi
+          scripts/build-windows-installer.sh "$v" dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/pqmesh-control.exe ./cmd/pqmesh-control
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          retention-days: 14
+
+  test:
+    name: install and check (Windows Server 2022)
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-windows
+          path: dist
+      - name: install, enrol, check, uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Pass($m) { Write-Host "PASS: $m" }
+          function Fail($m) { Write-Host "FAIL: $m"; Get-Content C:\pqmesh\log\pqmeshd.log -Tail 60 -ErrorAction SilentlyContinue; exit 1 }
+          $setup = (Get-ChildItem dist\*-setup.exe).FullName
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Fail "installer exit code $($p.ExitCode)" }
+          foreach ($s in 'pqmesh-charon', 'pqmesh') {
+            $svc = Get-Service $s -ErrorAction SilentlyContinue
+            if ($svc.Status -ne 'Running' -or $svc.StartType -ne 'Automatic') { Fail "service $s : $($svc.Status) $($svc.StartType)" }
+          }
+          Pass 'both services running, start at boot'
+          if (-not (Get-NetAdapter -Name pqmesh -ErrorAction SilentlyContinue)) { Fail 'no pqmesh adapter' }
+          Pass 'pqmesh adapter'
+          $d = 'C:\pqmesh\bin\pqmeshd.exe'
+          $st = & $d status 2>&1 | Out-String
+          if ($st -notmatch 'not enrolled') { Fail "status before enrolment: $st" }
+          Pass 'status through the service: not enrolled'
+
+          # a control node in a folder, to sign this PC's request
+          $env:PQMESH_OPENSSL = 'C:\pqmesh\openssl'; $env:OPENSSL_CONF = 'C:\pqmesh\openssl\ssl\openssl.cnf'
+          $ctl = (Resolve-Path dist\pqmesh-control.exe).Path
+          $S = Join-Path $env:RUNNER_TEMP 'ctl'
+          & $ctl init --state $S --name control --endpoint 192.0.2.1
+          & $d keygen --dir C:\pqmesh\etc --name win-ci
+          & $ctl sign --state $S --csr C:\pqmesh\etc\node.csr --name win-ci
+          $peer = Join-Path $env:RUNNER_TEMP 'peer'
+          & $d keygen --dir $peer --name peer
+          & $ctl sign --state $S --csr "$peer\node.csr" --name peer --endpoint 192.0.2.9
+          & $ctl acl --state $S --src '*' --dst '*'
+          $peerIP = (Get-Content -Raw "$S\issued\peer.netmap.json" | ConvertFrom-Json).self.overlay_ip
+          & $ctl dns --state $S --domain corp.test --server $peerIP
+          & $ctl netmap --state $S --node win-ci | Set-Content -Encoding ascii "$env:RUNNER_TEMP\win-ci.json"
+          $ip = (Get-Content -Raw "$env:RUNNER_TEMP\win-ci.json" | ConvertFrom-Json).self.overlay_ip
+          Copy-Item "$env:RUNNER_TEMP\win-ci.json" C:\pqmesh\etc\netmap.json
+          for ($i = 0; $i -lt 40; $i++) { if ((& $d status 2>&1 | Out-String) -match '^win-ci') { break }; Start-Sleep 1 }
+          $st = & $d status 2>&1 | Out-String; Write-Host $st
+          if ($st -notmatch 'win-ci') { Fail 'the waiting service did not pick up the enrolment' }
+          Pass 'enrolled: the service picked up the bundle'
+          for ($i = 0; $i -lt 30; $i++) { if (Get-NetIPAddress -InterfaceAlias pqmesh -IPAddress $ip -ErrorAction SilentlyContinue) { break }; Start-Sleep 1 }
+          if (-not (Get-NetIPAddress -InterfaceAlias pqmesh -IPAddress $ip -ErrorAction SilentlyContinue)) { Fail "no $ip on the adapter" }
+          Pass "overlay address $ip on the adapter"
+          for ($i = 0; $i -lt 30; $i++) { if (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' -and $_.Namespace -contains '.corp.test' }) { break }; Start-Sleep 1 }
+          if (-not (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' -and $_.Namespace -contains '.corp.test' })) { Fail 'no NRPT rule for corp.test' }
+          Pass 'split DNS: NRPT rule for corp.test'
+          & $d disconnect
+          if ((& $d status 2>&1 | Out-String) -notmatch 'DISCONNECTED') { Fail 'disconnect' }
+          for ($i = 0; $i -lt 30; $i++) { if (-not (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' })) { break }; Start-Sleep 1 }
+          if (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' }) { Fail 'NRPT rule left while disconnected' }
+          & $d connect
+          Pass 'disconnect and connect'
+          $v = & C:\pqmesh\bin\pqverify.exe --vici tcp://127.0.0.1:4502 2>&1 | Out-String; Write-Host $v
+          if ($v -notmatch 'PASS +fips-provider') { Fail 'pqverify: FIPS provider' }
+          Pass 'pqverify: FIPS provider'
+          $p = Start-Process -FilePath C:\pqmesh\uninstall.exe -ArgumentList '/S' -Wait -PassThru
+          Start-Sleep 5
+          if (Get-Service pqmesh -ErrorAction SilentlyContinue) { Fail 'service left after uninstall' }
+          if (Get-NetAdapter -Name pqmesh -ErrorAction SilentlyContinue) { Fail 'adapter left after uninstall' }
+          if ((Get-Service IKEEXT).StartType -ne 'Manual') { Fail 'IKEEXT not back to manual' }
+          Pass 'uninstall removed services and adapter; IKEEXT manual again'
+      - name: logs
+        if: always()
+        run: |
+          Get-Content C:\pqmesh\log\pqmeshd.log -Tail 80 -ErrorAction SilentlyContinue
+          Get-Content C:\pqmesh\log\charon.log -Tail 40 -ErrorAction SilentlyContinue
