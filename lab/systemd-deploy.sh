@@ -46,8 +46,10 @@ fi
 docker rm -f sd-control sd-node sd-join >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1
 docker network create --subnet 172.31.77.0/24 "$NET" >/dev/null
 for c in sd-control:172.31.77.10 sd-node:172.31.77.11 sd-join:172.31.77.12; do
+  cg=(--cgroupns=private)   # cgroup v2 host; v1 hosts share the host's tree
+  [ -f /sys/fs/cgroup/cgroup.controllers ] || cg=(--cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw)
   docker run -d --name "${c%%:*}" --hostname "${c%%:*}" --network "$NET" --ip "${c#*:}" \
-      --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+      --privileged "${cg[@]}" --tmpfs /run --tmpfs /run/lock \
       -v "$TGZ:/release.tgz:ro" "$IMG" >/dev/null
 done
 for c in sd-control sd-node sd-join; do

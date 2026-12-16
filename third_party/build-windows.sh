@@ -40,10 +40,13 @@ echo ">>> OpenSSL $OPENSSL_LIB_TAG for Windows (mingw64)"
       --openssldir="$WINPREFIX/openssl/ssl" enable-fips no-tests no-docs shared >/dev/null
   make -s -j"$JOBS" >/dev/null
   rm -rf "$WORK/dest"
-  make -s install_sw install_ssldirs DESTDIR="$WORK/dest" >/dev/null )
-# DESTDIR + a C: prefix gives dest/C:/pqmesh/openssl
+  # the MinGW makefile glues DESTDIR to the C:/ prefix: keep the slash.
+  # Libraries and programs only: the ssl directory gets pqmesh's own
+  # FIPS-only openssl.cnf (scripts/build-windows-installer.sh)
+  make -s install_sw DESTDIR="$WORK/dest/" >/dev/null )
 rm -rf "$STAGE/openssl"; mkdir -p "$STAGE"
 cp -a "$WORK/dest/$WINPREFIX/openssl" "$STAGE/openssl"
+mkdir -p "$STAGE/openssl/ssl"
 
 echo ">>> the validated FIPS provider $OPENSSL_FIPS_TAG (fips.dll)"
 ( cd ossl-fips

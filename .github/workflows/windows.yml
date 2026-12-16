@@ -45,7 +45,6 @@ jobs:
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then v=$GITHUB_REF_NAME; else v=0.1.0-dev.${{ github.run_number }}; fi
           scripts/build-windows-installer.sh "$v" dist
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/pqmesh-control.exe ./cmd/pqmesh-control
       - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
@@ -53,6 +52,44 @@ jobs:
             dist/*.exe
             dist/*.zip
           retention-days: 14
+      # A throwaway test enrolment for the Windows job (pqmesh-control runs on
+      # Linux only): a control node, the PC's key, its signed bundle with a
+      # split-DNS route. Needs the Linux OpenSSL FIPS provider: the lab jobs'
+      # cache, or OpenSSL alone on a miss.
+      - name: Linux OpenSSL (from the lab cache)
+        id: tc
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/pqmesh
+          key: toolchain-lab-${{ runner.os }}-${{ hashFiles('third_party/**') }}
+      - name: build OpenSSL (cache miss)
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/pqmesh && sudo chown "$USER" /opt/pqmesh
+          third_party/build-openssl.sh /opt/pqmesh/openssl
+      - name: test enrolment
+        env:
+          PQMESH_OPENSSL: /opt/pqmesh/openssl
+        run: |
+          set -e
+          OPENSSL_CONF=/dev/null /opt/pqmesh/openssl/bin/openssl fipsinstall -module /opt/pqmesh/openssl/lib/ossl-modules/fips.so \
+              -out /opt/pqmesh/openssl/ssl/fipsmodule.cnf -self_test_onload >/dev/null
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/pqmesh-control ./cmd/pqmeshd
+          B=$RUNNER_TEMP/bin S=$RUNNER_TEMP/ctl E=enrol
+          "$B/pqmesh-control" init --state "$S" --name control --endpoint 192.0.2.1
+          "$B/pqmeshd" keygen --dir "$E" --name win-ci
+          "$B/pqmesh-control" sign --state "$S" --csr "$E/node.csr" --name win-ci
+          "$B/pqmeshd" keygen --dir "$RUNNER_TEMP/peer" --name peer
+          "$B/pqmesh-control" sign --state "$S" --csr "$RUNNER_TEMP/peer/node.csr" --name peer --endpoint 192.0.2.9
+          "$B/pqmesh-control" acl --state "$S" --src '*' --dst '*'
+          "$B/pqmesh-control" dns --state "$S" --domain corp.test --server "$(jq -r .self.overlay_ip "$S/issued/peer.netmap.json")"
+          "$B/pqmesh-control" netmap --state "$S" --node win-ci > "$E/netmap.json"
+          rm -f "$E/node.csr"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win-ci-enrolment
+          path: enrol/
+          retention-days: 1
 
   test:
     name: install and check (Windows Server 2022)
@@ -67,6 +104,10 @@ jobs:
         with:
           name: dist-windows
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: win-ci-enrolment
+          path: enrol
       - name: install, enrol, check, uninstall
         run: |
           $ErrorActionPreference = 'Stop'
@@ -87,22 +128,11 @@ jobs:
           if ($st -notmatch 'not enrolled') { Fail "status before enrolment: $st" }
           Pass 'status through the service: not enrolled'
 
-          # a control node in a folder, to sign this PC's request
-          $env:PQMESH_OPENSSL = 'C:\pqmesh\openssl'; $env:OPENSSL_CONF = 'C:\pqmesh\openssl\ssl\openssl.cnf'
-          $ctl = (Resolve-Path dist\pqmesh-control.exe).Path
-          $S = Join-Path $env:RUNNER_TEMP 'ctl'
-          & $ctl init --state $S --name control --endpoint 192.0.2.1
-          & $d keygen --dir C:\pqmesh\etc --name win-ci
-          & $ctl sign --state $S --csr C:\pqmesh\etc\node.csr --name win-ci
-          $peer = Join-Path $env:RUNNER_TEMP 'peer'
-          & $d keygen --dir $peer --name peer
-          & $ctl sign --state $S --csr "$peer\node.csr" --name peer --endpoint 192.0.2.9
-          & $ctl acl --state $S --src '*' --dst '*'
-          $peerIP = (Get-Content -Raw "$S\issued\peer.netmap.json" | ConvertFrom-Json).self.overlay_ip
-          & $ctl dns --state $S --domain corp.test --server $peerIP
-          & $ctl netmap --state $S --node win-ci | Set-Content -Encoding ascii "$env:RUNNER_TEMP\win-ci.json"
-          $ip = (Get-Content -Raw "$env:RUNNER_TEMP\win-ci.json" | ConvertFrom-Json).self.overlay_ip
-          Copy-Item "$env:RUNNER_TEMP\win-ci.json" C:\pqmesh\etc\netmap.json
+          # the test enrolment made on Linux: this PC's key and signed bundle
+          $nm = Get-Content -Raw enrol\netmap.json | ConvertFrom-Json
+          $ip = $nm.self.overlay_ip
+          Copy-Item enrol\node.key C:\pqmesh\etc\node.key
+          Copy-Item enrol\netmap.json C:\pqmesh\etc\netmap.json
           for ($i = 0; $i -lt 40; $i++) { if ((& $d status 2>&1 | Out-String) -match '^win-ci') { break }; Start-Sleep 1 }
           $st = & $d status 2>&1 | Out-String; Write-Host $st
           if ($st -notmatch 'win-ci') { Fail 'the waiting service did not pick up the enrolment' }
