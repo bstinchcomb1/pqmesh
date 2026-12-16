@@ -132,6 +132,14 @@ adapter, routes and the tunnel, and writes `C:\pqmesh\log\test.log`.
   networks you do not trust; replacing this is on the list before Windows leaves
   experimental.
 
+## Key renewal
+
+Windows' kernel IPsec cannot hold two SAs for the same tunnel at once, which an
+ordinary rekey needs. So on Windows each tunnel re-authenticates instead: every 35 to
+45 minutes the old SAs are removed and new ones negotiated (new ML-KEM-1024 keys, a
+gap of well under a second). strongSwan's WFP session is opened as dynamic (patch
+0004), so if charon-svc ever dies, Windows removes its filters and SAs with it.
+
 ## Not done yet
 
 * Code signing (the installer and programs are unsigned in this preview).

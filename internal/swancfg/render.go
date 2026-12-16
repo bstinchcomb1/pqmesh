@@ -159,6 +159,16 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 		// 10 Gbit/s of 1400-byte packets that is ~80 minutes (no ESN; libipsec
 		// does not support it).
 		Set("rekey_packets", "2147483648")
+	if o.NoTrap {
+		// Windows' kernel IPsec (WFP) refuses a second SA for the same
+		// tunnel while the first exists (FWP_E_INVALID_PARAMETER on
+		// IPsecSaContextSetSpi), so a CHILD_SA rekey, which always overlaps,
+		// leaves a half-installed SA and dead traffic. Windows instead
+		// re-authenticates (IKE and ESP keys anew, old SAs removed first:
+		// make_before_break = no in its strongswan.conf) well before a peer's
+		// own CHILD rekey (54-60 min) could start.
+		child.Set("rekey_time", "0").Set("rekey_packets", "0").Set("life_time", "2h")
+	}
 	if keep {
 		// Always-on: trap policies (nothing leaks while the tunnel is down),
 		// and charon redials at once after a dead-peer timeout or a close.
@@ -224,6 +234,9 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 	reauth := o.ReauthTime
 	if d, err := time.ParseDuration(o.ReauthTime); err == nil && !keep {
 		reauth = strconv.Itoa(int((d+30*time.Minute)/time.Second)) + "s"
+	}
+	if o.NoTrap {
+		reauth = "45m" // fires 35-45 min in (over_time 10m): see the child above
 	}
 	c.Set("proposals", cnsa2.IKEProposals).
 		Set("fragmentation", "yes").
