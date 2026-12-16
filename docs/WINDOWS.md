@@ -1,6 +1,7 @@
-# pqmesh on Windows (preview)
+# pqmesh on Windows
 
-Status: **preview**. Tested on Windows 10 (22H2); Windows 11 is expected to work.
+Status: **supported** from 0.1.0 (x64). Tested on Windows 10 (22H2) and, in CI, on
+Windows Server 2022; Windows 11 is expected to work.
 The installer is not code-signed yet, so SmartScreen warns before it runs
 ("More info", then "Run anyway").
 
@@ -28,8 +29,8 @@ Quitting the tray app leaves the connection up; the services run without it.
 nothing at all:
 
 ```powershell
-pqmesh-0.1.0-preview.1-windows-x64-setup.exe /S /JOIN=pqml1....   # silent, with a sign-in link
-pqmesh-0.1.0-preview.1-windows-x64-setup.exe /JOIN=pqj1....       # a join token
+pqmesh-0.1.0-windows-x64-setup.exe /S /JOIN=pqml1....   # silent, with a sign-in link
+pqmesh-0.1.0-windows-x64-setup.exe /JOIN=pqj1....       # a join token
 ```
 
 or put the token or link in a file `pqmesh-join.txt` next to the installer. A
@@ -88,7 +89,7 @@ On Linux with MinGW-w64 (`gcc-mingw-w64-x86-64`), autotools, Go and NSIS
 (`apt install nsis`):
 
 ```bash
-scripts/build-windows-installer.sh 0.1.0-preview.1 dist
+scripts/build-windows-installer.sh 0.1.0 dist
 ```
 
 It cross-builds OpenSSL (with the FIPS provider) and strongSwan's `charon-svc`
@@ -149,7 +150,7 @@ fail closed). Patch 0004 makes it follow address changes too.
 
 ## Not done yet
 
-* Code signing (the installer and programs are unsigned in this preview).
+* Code signing (the installer and programs are unsigned in 0.1.0).
 * `pqverify` checks for Windows (most host checks are Linux-specific).
 * While charon runs, strongSwan's kernel-iph turns on IP forwarding
   (`EnableRouter`); pqmesh's routes and firewall rule keep the overlay closed, but

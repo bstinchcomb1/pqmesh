@@ -1,6 +1,8 @@
-# pqmesh on macOS (preview)
+# pqmesh on macOS (source only in 0.1.0)
 
-Status: **preview**, Apple silicon (arm64), macOS 12 or later. The package and the
+Status: **not in the 0.1.0 downloads.** The client builds, installs and passes its checks
+in CI on Apple silicon (arm64), macOS 12 or later, but it has not been tested on a
+user's Mac yet; build the package yourself (below) to try it. The package and the
 app are not signed or notarized yet: the first time, right-click the package and choose
 **Open**.
 
@@ -58,7 +60,7 @@ pkgconf gperf bison flex gettext`) and Go:
 ```bash
 third_party/build-openssl.sh /opt/pqmesh/openssl /tmp/build
 third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl /tmp/build
-scripts/build-macos-pkg.sh 0.1.0-preview.1 dist
+scripts/build-macos-pkg.sh 0.1.0 dist
 ```
 
 CI (`.github/workflows/macos.yml`) does the same on GitHub's Apple silicon runners, then

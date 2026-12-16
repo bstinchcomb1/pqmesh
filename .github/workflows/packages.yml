@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths: ['scripts/make-packages.sh', 'scripts/make-dist.sh', 'scripts/install.sh', 'deploy/systemd/**',
             'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', '.github/workflows/packages.yml']
+  pull_request:
+    paths: ['scripts/make-packages.sh', 'scripts/make-dist.sh', 'scripts/install.sh', 'deploy/systemd/**',
+            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', '.github/workflows/packages.yml']
   workflow_dispatch:
 
 permissions:

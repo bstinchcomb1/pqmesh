@@ -6,8 +6,8 @@
 | Docker (any Linux host) | charon in the container | libipsec/TUN (default) | host `lo` /32 (host networking) | **Working**: amd64 image built and run through the Docker Opengear simulator; arm64/arm/v7 images are built by CI |
 | Opengear OM1200/OM2200 (x86_64) | Docker `linux/amd64` | libipsec/TUN | as Docker | Ready to try on hardware |
 | Opengear CM8100 (ARMv7) | Docker `linux/arm/v7` (native) | libipsec/TUN | as Docker | Ready to try on hardware |
-| macOS (Apple silicon) | charon (kernel-pfroute + kernel-libipsec, utun) | libipsec | `lo0` alias | **Preview**: `.pkg`, launchd, menu-bar app, pf anti-spoof, `/etc/resolver` split DNS ([MACOS.md](MACOS.md)) |
-| Windows 10/11 | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | "pqmesh" loopback adapter | **Preview**: installer, services, tray app, NRPT split DNS ([WINDOWS.md](WINDOWS.md)) |
+| macOS (Apple silicon) | charon (kernel-pfroute + kernel-libipsec, utun) | libipsec | `lo0` alias | **Source only in 0.1.0** (no download yet): `.pkg`, launchd, menu-bar app, pf anti-spoof, `/etc/resolver` split DNS ([MACOS.md](MACOS.md)) |
+| Windows 10/11 | charon-svc (kernel-iph + kernel-wfp) | Windows native IPsec (WFP, CNG) | "pqmesh" loopback adapter | **Supported** from 0.1.0: installer, services, tray app, NRPT split DNS ([WINDOWS.md](WINDOWS.md)) |
 
 The OpenSSL FIPS provider's own tested OEs include Ubuntu 24.04, Windows 10 / Server 2025
 and macOS 15.5. That makes the macOS and Windows ports a good fit for the FIPS story.
