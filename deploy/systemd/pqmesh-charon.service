@@ -15,7 +15,10 @@ ExecStart=/opt/pqmesh/strongswan/libexec/ipsec/charon
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=pqmesh
-RuntimeDirectoryMode=0750
+# 0751: members of group pqmesh reach the agent's local API token in here
+# (localapi.json, 0640 root:pqmesh); charon's VICI socket has no access for others
+RuntimeDirectoryMode=0751
+RuntimeDirectoryPreserve=restart
 # Hardening
 NoNewPrivileges=yes
 ProtectSystem=strict

@@ -24,7 +24,7 @@ RESULTS=()
 pass() { RESULTS+=("PASS  $*"); echo "  PASS  $*"; }
 fail() { RESULTS+=("FAIL  $*"); echo "  FAIL  $*"; }
 on() { local c=$1; shift; docker exec "$c" bash -c "$*"; }
-cleanup() { [ "${KEEP:-0}" = 1 ] || { docker rm -f sd-control sd-node >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; }; }
+cleanup() { [ "${KEEP:-0}" = 1 ] || { docker rm -f sd-control sd-node sd-join >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; }; }
 trap cleanup EXIT
 
 echo "== image with systemd ($IMG)"
@@ -43,14 +43,14 @@ EOF
   docker build -q -t "$IMG" "$d" >/dev/null || { echo "cannot build $IMG"; exit 2; }
   rm -rf "$d"
 fi
-docker rm -f sd-control sd-node >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1
+docker rm -f sd-control sd-node sd-join >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1
 docker network create --subnet 172.31.77.0/24 "$NET" >/dev/null
-for c in sd-control:172.31.77.10 sd-node:172.31.77.11; do
+for c in sd-control:172.31.77.10 sd-node:172.31.77.11 sd-join:172.31.77.12; do
   docker run -d --name "${c%%:*}" --hostname "${c%%:*}" --network "$NET" --ip "${c#*:}" \
       --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
       -v "$TGZ:/release.tgz:ro" "$IMG" >/dev/null
 done
-for c in sd-control sd-node; do
+for c in sd-control sd-node sd-join; do
   for _ in $(seq 60); do
     s=$(docker exec "$c" systemctl is-system-running 2>/dev/null); [ "$s" = running ] || [ "$s" = degraded ] && break; sleep 1
   done
@@ -119,6 +119,22 @@ ok=""; for _ in $(seq 40); do on sd-node "ping -c 1 -W 1 -I $N $C" >/dev/null 2>
 [ -n "$ok" ] && pass "sd-node: back after stop/start" || fail "sd-node: not back after stop/start"
 if [ "$(on sd-node 'systemctl is-enabled pqmesh-charon pqmeshd pqmesh-verify.timer' | sort -u)" = enabled ]; then
   pass "sd-node: services enabled for boot"; else fail "sd-node: services not enabled"; fi
+
+echo "== a desktop-style client: install.sh, then one 'pqmeshd join' (docs/QUICKSTART.md)"
+on sd-join 'useradd -m alice && mkdir /rel && tar -xzf /release.tgz -C /rel --strip-components=1 && SUDO_USER=alice /rel/install.sh >/tmp/install.log' \
+  && pass "sd-join: install.sh" || fail "sd-join: install.sh"
+[ "$(on sd-join 'systemctl is-active pqmesh-charon pqmeshd' | sort -u)" = active ] \
+  && pass "sd-join: agent started by install.sh, waiting for enrolment" || fail "sd-join: agent not running before enrolment"
+on sd-join "su - alice -c 'pqmeshd status'" 2>&1 | grep -q 'not enrolled' \
+  && pass "sd-join: pqmeshd status as a normal user (group pqmesh)" || fail "sd-join: status as a normal user: $(on sd-join "su - alice -c 'pqmeshd status'" 2>&1 | head -2)"
+TOK=$(on sd-control 'pqmesh-control authkey --state /var/lib/pqmesh-control --create --tag tag:server --description sd-join' 2>&1 | grep -o 'pqj1\.[A-Za-z0-9_-]*' | head -1)
+on sd-join "pqmeshd join $TOK" 2>&1 | grep -q 'connecting' \
+  && pass "sd-join: pqmeshd join through the running agent" || fail "sd-join: join: $(on sd-join "pqmeshd join $TOK" 2>&1 | tail -1)"
+ok=""; for _ in $(seq 40); do on sd-join "su - alice -c 'pqmeshd status'" 2>/dev/null | grep -q 'control node: tunnel up' && { ok=1; break; }; sleep 1; done
+[ -n "$ok" ] && pass "sd-join: connected to the control node, no restart needed" || fail "sd-join: not connected: $(on sd-join "su - alice -c 'pqmeshd status'" 2>&1 | head -3)"
+on sd-join "su - alice -c 'pqmeshd disconnect'" >/dev/null 2>&1; sleep 2
+on sd-join "su - alice -c 'pqmeshd status'" 2>/dev/null | grep -q DISCONNECTED && on sd-join "su - alice -c 'pqmeshd connect'" >/dev/null 2>&1 \
+  && pass "sd-join: disconnect and connect as a normal user" || fail "sd-join: disconnect/connect as a normal user"
 
 echo "== hardening as systemd applies it"
 for u in pqmesh-charon pqmeshd; do

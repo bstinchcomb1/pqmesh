@@ -80,18 +80,27 @@ for sec in 7 8; do
 done
 command -v mandb >/dev/null && mandb -q 2>/dev/null || true
 
+ADDED=
 echo ">>> systemd units"
 install -m 0644 "$HERE"/lib/systemd/system/*.service "$HERE"/lib/systemd/system/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable pqmesh-charon.service pqmeshd.service pqmesh-verify.timer >/dev/null
 [ "$CONTROL" = 1 ] && systemctl enable pqmesh-control.service >/dev/null
+# members of group pqmesh may run pqmeshd status / connect / disconnect
+getent group pqmesh >/dev/null || groupadd --system pqmesh
+[ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && usermod -aG pqmesh "$SUDO_USER" && ADDED=$SUDO_USER
+if [ "$CONTROL" != 1 ]; then
+  # the agent waits for enrolment, so it can run straight away
+  systemctl restart pqmesh-charon.service pqmeshd.service
+fi
 
 cat <<MSG
 
 pqmesh installed ($(/opt/pqmesh/bin/pqmeshd version)).
 Next:
-  * node:    pqmeshd keygen --dir /etc/pqmesh --name <node>   -> send /etc/pqmesh/node.csr to your admin
-             put the issued bundle at /etc/pqmesh/netmap.json, then: systemctl start pqmeshd
+  * node:    sudo pqmeshd join <token>     (a join token from your admin)
+         or  pqmeshd login <link>          (a sign-in link: signs in through your browser)
+             then: pqmeshd status${ADDED:+   (${ADDED} is now in group pqmesh: sign in again first)}
   * control: pqmesh-control init --state /var/lib/pqmesh-control --name control --endpoint <public IP>
              cp /var/lib/pqmesh-control/self/{node.key,netmap.json} /etc/pqmesh/
              systemctl start pqmeshd pqmesh-control

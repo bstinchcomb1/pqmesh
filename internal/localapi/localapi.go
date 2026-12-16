@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -146,8 +147,13 @@ func writeTokenFile(path string, t tokenFile) error {
 			g, err = user.LookupGroup("admin")
 		}
 		if err == nil {
-			if gid, err := strconv.Atoi(g.Gid); err == nil && os.Chown(tmp, 0, gid) == nil {
-				_ = os.Chmod(tmp, 0o640)
+			if gid, err := strconv.Atoi(g.Gid); err == nil {
+				if err := os.Chown(tmp, 0, gid); err != nil {
+					// e.g. a service without CAP_CHOWN: root-only then
+					log.Printf("local API: %s stays readable by root only: %v", path, err)
+				} else {
+					_ = os.Chmod(tmp, 0o640)
+				}
 			}
 		}
 	}

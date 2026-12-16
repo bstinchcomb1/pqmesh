@@ -251,6 +251,14 @@ func main() {
 		die(err)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		// a running agent (the service) enrols and connects at once
+		if c, err := localapi.Dial(""); err == nil && !*force {
+			if st, err := c.Status(ctx); err == nil && st.State == localapi.NeedsLogin {
+				die(c.Join(ctx, strings.TrimSpace(tokStr), *name))
+				fmt.Fprintf(os.Stderr, "enrolled as %s; connecting (pqmeshd status)\n", *name)
+				return
+			}
+		}
 		m, err := join.Join(ctx, ossl.Default(), tok, *name, *dir)
 		die(err)
 		fmt.Fprintf(os.Stderr, "enrolled as %s (%s); CA matches the token. Start the agent: pqmeshd up --dir %s\n", m.Self.Name, m.Self.OverlayIP, *dir)
@@ -329,7 +337,8 @@ func main() {
 	case "status":
 		// through the running agent's local API if there is one (no root
 		// needed for members of the pqmesh group), else straight from charon
-		if c, err := localapi.Dial(""); err == nil {
+		c, dialErr := localapi.Dial("")
+		if dialErr == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			st, err := c.Status(ctx)
 			cancel()
@@ -344,6 +353,9 @@ func main() {
 			}
 		}
 		m, err := netmap.Load(*nmPath)
+		if err != nil && dialErr != nil && os.Geteuid() != 0 {
+			die(dialErr) // e.g. "cannot read …/localapi.json: … join the pqmesh group"
+		}
 		die(err)
 		st, err := a.Status(m)
 		die(err)
@@ -563,7 +575,7 @@ func defaultDir() string {
 func printLocalStatus(st localapi.Status) {
 	switch st.State {
 	case localapi.NeedsLogin:
-		fmt.Println("not enrolled: run 'pqmeshd join <token> --name NAME' or 'pqmeshd login', or use the tray app")
+		fmt.Println("not enrolled: run 'sudo pqmeshd join <token>' or 'pqmeshd login <link>', or use the tray app")
 		if st.Login != nil {
 			fmt.Printf("sign-in waiting in the browser: %s\n", st.Login.URL)
 		}

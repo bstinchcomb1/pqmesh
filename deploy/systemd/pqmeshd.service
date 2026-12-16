@@ -14,11 +14,12 @@ Restart=always
 RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/pqmesh -/run/xtables.lock
+ReadWritePaths=/etc/pqmesh /run/pqmesh -/run/xtables.lock
 ProtectHome=yes
 PrivateTmp=yes
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+# CAP_CHOWN: the local API token goes to group pqmesh (pqmeshd status without sudo)
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN
 
 [Install]
 WantedBy=multi-user.target
