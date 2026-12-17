@@ -24,15 +24,21 @@ run_one() { # name image setup install remove pkgfile
   # the host's cgroup tree on cgroup v1 hosts
   local cg=(--cgroupns=private)
   [ -f /sys/fs/cgroup/cgroup.controllers ] || cg=(--cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw)
-  docker run -d --name "$c" --privileged "${cg[@]}" \
-      --tmpfs /run --tmpfs /run/lock -v "$DIST:/dist:ro" "pqmesh-pkgtest-$name" >/dev/null
-  for _ in $(seq 60); do
-    s=$(docker exec "$c" systemctl is-system-running 2>/dev/null); [ "$s" = running ] || [ "$s" = degraded ] && break; sleep 1
+  # one retry: on GitHub's runners the Ubuntu container's init now and then
+  # exits at once with no output (1 run in 4); a second start has worked
+  local try why
+  for try in 1 2; do
+    docker run -d --name "$c" --privileged "${cg[@]}" \
+        --tmpfs /run --tmpfs /run/lock -v "$DIST:/dist:ro" "pqmesh-pkgtest-$name" >/dev/null
+    for _ in $(seq 60); do
+      s=$(docker exec "$c" systemctl is-system-running 2>/dev/null); [ "$s" = running ] || [ "$s" = degraded ] && break; sleep 1
+    done
+    [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] && break
+    why="exit $(docker inspect -f '{{.State.ExitCode}} {{.State.Error}}' "$c" 2>/dev/null): $(docker logs "$c" 2>&1 | tail -5 | tr '\n' ' ')"
+    echo "   $name: the container's systemd did not stay up (try $try: $why)"
+    docker rm -f "$c" >/dev/null
+    if [ "$try" = 2 ]; then fail "$name: the container's systemd did not stay up: $why"; return; fi
   done
-  if [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" != true ]; then
-    fail "$name: the container's systemd did not stay up: $(docker logs "$c" 2>&1 | tail -5 | tr '\n' ' ')"
-    docker rm -f "$c" >/dev/null; return
-  fi
   on() { docker exec "$c" bash -c "$*"; }
   on "useradd -m bob" >/dev/null 2>&1
   if on "SUDO_USER=bob $install /dist/$(basename "$pkg")" >/tmp/"$c".log 2>&1; then pass "$name: package installs"
