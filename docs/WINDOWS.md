@@ -127,11 +127,16 @@ adapter, routes and the tunnel, and writes `C:\pqmesh\log\test.log`.
   adapter, except networks the PC is directly on; internal domains get NRPT rules
   (comment `pqmesh`; remove them with
   `Get-DnsClientNrptRule | Where-Object Comment -eq pqmesh | Remove-DnsClientNrptRule -Force`).
-* **IP forwarding.** strongSwan's Windows route code calls `EnableRouter`, which turns on
-  IP forwarding for the PC while charon runs (it ends when charon stops). Decapsulated
-  tunnel traffic currently depends on it. Treat a Windows device as you would a router on
-  networks you do not trust; replacing this is on the list before Windows leaves
-  experimental.
+* **No IP forwarding.** Unpatched strongSwan turns on IP forwarding for the whole PC
+  (`EnableRouter`) whenever it adds a route, so the PC would route between its networks.
+  pqmesh turns that off (`kernel-iph.enable_router = no`, patch 0005). Tunnel packets are
+  decrypted on the interface they arrived on but are for the overlay address on the
+  pqmesh adapter, so pqmeshd turns on *weak host receive* for the connected interfaces
+  instead (`Get-NetIPInterface | ft InterfaceAlias, Forwarding, WeakHostReceive`). That
+  lets them accept packets for this PC's own addresses without routing anything onward.
+  It is set for the current boot only, and pqmeshd sets it again when it starts and when
+  you join a new network. `pqverify` warns about any interface that still forwards
+  (Hyper-V and WSL virtual switches do, on their own).
 
 ## Key renewal
 
@@ -152,6 +157,3 @@ fail closed). Patch 0004 makes it follow address changes too.
 
 * Code signing (the installer and programs are unsigned in 0.1.0).
 * `pqverify` checks for Windows (most host checks are Linux-specific).
-* While charon runs, strongSwan's kernel-iph turns on IP forwarding
-  (`EnableRouter`); pqmesh's routes and firewall rule keep the overlay closed, but
-  the PC forwards between its own interfaces meanwhile.

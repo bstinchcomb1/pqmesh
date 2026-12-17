@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Windows: the PC no longer forwards IP packets between its networks while pqmesh runs.
+  strongSwan turned on forwarding for the whole PC (`EnableRouter`) whenever it added a
+  route; a new strongSwan option (`kernel-iph.enable_router`, patch 0005) turns that off,
+  and pqmeshd sets weak host receive on the connected interfaces instead, which is all the
+  tunnel needs. `pqverify` warns about any interface that still forwards.
+
 ### Changed
 - Built with Go 1.27 (CI, release and the Docker image): Go 1.24 no longer gets security
   fixes, and the vulnerability scan (govulncheck) now needs Go 1.26 or newer. The code

@@ -110,7 +110,18 @@ $haveDNS = @($rules | ForEach-Object { & $key $_.Namespace $_.NameServers })
 foreach ($d in $dns) {
   if ($haveDNS -notcontains (& $key $d.ns $d.servers)) { Add-DnsClientNrptRule -Namespace $d.ns -NameServers $d.servers -Comment 'pqmesh' | Out-Null; $changed = $true }
 }
-if ($changed) { Clear-DnsClientCache }`, AdapterName, m.Self.OverlayIP, m.OverlayCIDR.Bits(), gw, gatewayMAC, q(peers), q(nets), dnsList), nil
+if ($changed) { Clear-DnsClientCache }
+# Tunnel packets are decrypted on the interface they arrived on, but are for
+# the overlay address on this adapter. Weak host receive lets the connected
+# interfaces accept them, with IP forwarding left off (charon runs with
+# kernel-iph.enable_router = no), so the PC never routes between networks.
+# Active store only: a restart clears it, and pqmeshd sets it again. Last, so
+# a failure here is reported without holding up the routes and DNS above.
+foreach ($f in @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected -ErrorAction SilentlyContinue)) {
+  if ($f.ifIndex -ne $i -and $f.InterfaceAlias -notlike 'Loopback Pseudo-Interface*' -and $f.WeakHostReceive -ne 'Enabled') {
+    Set-NetIPInterface -InterfaceIndex $f.ifIndex -AddressFamily IPv4 -WeakHostReceive Enabled -PolicyStore ActiveStore
+  }
+}`, AdapterName, m.Self.OverlayIP, m.OverlayCIDR.Bits(), gw, gatewayMAC, q(peers), q(nets), dnsList), nil
 }
 
 // withoutLocal returns a copy of m whose peers' routes leave out networks

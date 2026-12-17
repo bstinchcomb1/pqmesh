@@ -86,6 +86,7 @@ Flags:
 			c.Close()
 			verify.CheckAntiSpoof(r, libipsec, ov.String())
 			verify.CheckFailClosed(r, ov.String())
+			verify.CheckForwarding(r)
 		}
 	}
 	if *pcap != "" {

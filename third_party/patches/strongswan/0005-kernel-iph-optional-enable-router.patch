@@ -1,0 +1,46 @@
+From: pqmesh
+Subject: kernel-iph: option to leave IP forwarding off
+
+Each route charon adds calls EnableRouter(), which turns on IP forwarding
+for the whole host while charon runs: a Windows desktop becomes a router
+between its networks. charon.plugins.kernel-iph.enable_router = no skips
+it (default yes, as before); decapsulated traffic for an address on
+another interface is then received with weak host receive, which pqmeshd
+sets on the connected interfaces.
+---
+--- a/src/libcharon/plugins/kernel_iph/kernel_iph_net.c
++++ b/src/libcharon/plugins/kernel_iph/kernel_iph_net.c
+@@ -62,6 +62,11 @@
+ 	OVERLAPPED router;
+ 
+ 	/**
++	 * Turn on IP forwarding (EnableRouter) while routes are installed
++	 */
++	bool enable_router;
++
++	/**
+ 	 * Mutex to access interface list
+ 	 */
+ 	mutex_t *mutex;
+@@ -723,6 +728,12 @@
+ 		return FAILED;
+ 	}
+ 
++	if (!this->enable_router)
++	{	/* forwarding stays off: tunnel traffic for an address on another
++		 * interface is then received with weak host receive, set up outside
++		 * charon */
++		return SUCCESS;
++	}
+ 	if (add)
+ 	{
+ 		ret = EnableRouter(NULL, &this->router);
+@@ -800,6 +811,8 @@
+ 		},
+ 		.mutex = mutex_create(MUTEX_TYPE_DEFAULT),
+ 		.ifaces = linked_list_create(),
++		.enable_router = lib->settings->get_bool(lib->settings,
++							"%s.plugins.kernel-iph.enable_router", TRUE, lib->ns),
+ 	);
+ 	/* PIPINTERFACE_CHANGE_CALLBACK is not using WINAPI in MinGW, which seems
+ 	 * to be wrong. Force a cast to our WINAPI call */

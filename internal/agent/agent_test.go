@@ -352,6 +352,15 @@ func TestWindowsOverlayScript(t *testing.T) {
 			t.Errorf("script lacks %q", want)
 		}
 	}
+	// tunnel traffic is received with weak host receive, after the routes and
+	// DNS; IP forwarding is never switched on
+	wh := strings.Index(s, "-WeakHostReceive Enabled -PolicyStore ActiveStore")
+	if wh < 0 || wh < strings.Index(s, "Clear-DnsClientCache") {
+		t.Error("weak host receive is missing, or comes before the routes and DNS")
+	}
+	if strings.Contains(s, "-Forwarding") {
+		t.Error("the script changes IP forwarding")
+	}
 	m.DNS[0].Domain = "x'; Remove-Item C:\\ #"
 	if _, err := overlayScript(m); err == nil {
 		t.Fatal("a domain that is not a DNS name reached the script")
