@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   still builds with Go 1.24.
 - GitHub Actions updated (setup-go v7, cache v6, docker build-push v7, metadata v6,
   login v4).
+- The container image built from `main` is amd64 only (minutes, not 3 to 4.5 hours under
+  emulation); release images stay amd64, arm64 and arm/v7, and a weekly CI run builds all
+  three so an ARM-only breakage shows up before a release.
 
 ## [0.1.0] - 2026-12-16
 
