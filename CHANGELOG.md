@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
   and pqmeshd sets weak host receive on the connected interfaces instead, which is all the
   tunnel needs. `pqverify` warns about any interface that still forwards.
 
+### Fixed
+- Windows: `pqmeshd` and `pqverify` work in any new terminal: the installer adds
+  `C:\pqmesh\bin` to the system PATH (and the uninstaller removes it), leaving
+  `%SystemRoot%`-style entries untouched.
+
 ### Changed
 - Built with Go 1.27 (CI, release and the Docker image): Go 1.24 no longer gets security
   fixes, and the vulnerability scan (govulncheck) now needs Go 1.26 or newer. The code

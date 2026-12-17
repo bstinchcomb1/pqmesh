@@ -205,6 +205,11 @@ func installWindows(out io.Writer, name, enrol string) error {
 		_ = s.run(nil, "reg.exe", "add", `HKLM\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "pqmesh", "/t", "REG_SZ", "/d", `"`+tray+`"`, "/f")
 	}
 
+	s.say("command line: %s on the PATH (new terminals)", winPath("bin"))
+	if err := s.run(nil, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", pathScript(winPath("bin"), winPrefix, true)); err != nil {
+		fmt.Fprintf(out, "  could not add it to the PATH (%v): run %s instead\n", err, winPath("bin", "pqmeshd.exe"))
+	}
+
 	if enrol == "" {
 		if b, err := os.ReadFile(winPath("join.txt")); err == nil {
 			enrol = strings.TrimSpace(string(b))
@@ -277,6 +282,7 @@ func uninstallWindows(out io.Writer, purge bool) error {
 	}
 	_ = quiet("taskkill.exe", "/f", "/im", "pqmesh-tray.exe")
 	_ = quiet("reg.exe", "delete", `HKLM\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "pqmesh", "/f")
+	_ = quiet("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", pathScript(winPath("bin"), winPrefix, false))
 	s.say("removing the firewall rule and the network adapter")
 	_ = quiet("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name="+firewallFor)
 	_ = s.run(nil, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",

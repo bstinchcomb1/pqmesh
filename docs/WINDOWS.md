@@ -38,8 +38,10 @@ sign-in link holds no secret and can go to everyone (`pqmesh-control login-link`
 join token is a secret (`pqmesh-control authkey --create`, single use unless
 `--reusable`).
 
-From the command line (elevated): `pqmeshd status`, `pqmeshd connect`,
-`pqmeshd disconnect`, `pqmeshd login <link>`, `pqmeshd join <token>`.
+From any terminal opened after the install (the installer puts `C:\pqmesh\bin` on
+the PATH; no elevation needed): `pqmeshd status`, `pqmeshd connect`,
+`pqmeshd disconnect`, `pqmeshd login <link>`, `pqmeshd join <token>`, and `pqverify`
+for the compliance report.
 Uninstall from Settings > Apps; the device's key stays in `C:\pqmesh\etc` unless
 you delete it.
 
@@ -61,7 +63,9 @@ unpacking the zip to `C:\pqmesh`):
 * allows UDP 500 and 4500 to `charon-svc.exe` in Windows Firewall;
 * creates two services that start at boot and restart on failure:
   `pqmesh-charon` (strongSwan) and `pqmesh` (the agent, `pqmeshd service`);
-* starts the tray app at every sign-in.
+* starts the tray app at every sign-in;
+* adds `C:\pqmesh\bin` to the system PATH and sets `PQMESH_HOME=C:\pqmesh`, for
+  terminals opened afterwards.
 
 `pqmeshd uninstall` undoes all of it and sets IKEEXT back to manual start.
 Logs: `C:\pqmesh\log\pqmeshd.log` and `charon.log`.
