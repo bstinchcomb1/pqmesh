@@ -90,13 +90,24 @@ upstreamed or carried in the patch queue.
 
 ## M4: macOS client
 
-* charon with kernel-pfroute and kernel-libipsec (utun), as a launchd service, signed
-  and notarized.
-* `pf` anti-spoof, and pqverify's process check ported (`vmmap` or `proc_pidinfo`).
+Built and checked in CI since 0.1.0 (docs/MACOS.md), but not in the downloads yet:
+charon with kernel-pfroute and kernel-libipsec (utun) as launchd services, the `pf`
+anti-spoof anchor, `/etc/resolver` split DNS, a menu-bar app and a `.pkg`.
+
+* Test on users' Macs, then ship the `.pkg` in a release.
+* Sign and notarize the package and the menu-bar app.
+* Port pqverify's process check (`vmmap` or `proc_pidinfo`).
 
 ## M5: Windows client
 
-* charon-svc with kernel-wfp (native ESP via CNG), Windows service, MSI.
+Shipped in 0.1.0 (docs/WINDOWS.md): charon-svc with kernel-wfp (native ESP via CNG) as
+Windows services, an installer that asks nothing, a tray app, split DNS through NRPT,
+and no IP forwarding (weak host receive instead).
+
+* Code-sign the installer and programs.
+* Rekey in place: today WFP refuses a second SA for a tunnel, so each tunnel
+  re-authenticates every 35 to 45 minutes instead.
+* An MSI for Intune and Group Policy deployment.
 * Evaluate a libipsec + Wintun backend to keep ESP inside the OpenSSL module.
 
 ## M6: Assurance
