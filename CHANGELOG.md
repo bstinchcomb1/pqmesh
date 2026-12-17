@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Built with Go 1.27 (CI, release and the Docker image): Go 1.24 no longer gets security
+  fixes, and the vulnerability scan (govulncheck) now needs Go 1.26 or newer. The code
+  still builds with Go 1.24.
+- GitHub Actions updated (setup-go v7, cache v6, docker build-push v7, metadata v6,
+  login v4).
+
 ## [0.1.0] - 2026-12-16
 
 First release: Linux (`.deb`, `.rpm` and tarballs for amd64, arm64 and armv7), Windows

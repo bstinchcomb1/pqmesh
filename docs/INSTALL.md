@@ -147,7 +147,7 @@ third_party/vendor-sources.sh        # optional; pins are verified either way
 sudo mkdir -p /opt/pqmesh && sudo chown "$USER" /opt/pqmesh
 third_party/build-openssl.sh /opt/pqmesh/openssl
 third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl
-make build                           # Go >= 1.24, no third-party modules
+make build                           # Go >= 1.24 (use a supported release; ours are built with 1.27), no third-party modules
 scripts/make-dist.sh v0.1.0-local amd64   # optional: build a tarball for install.sh
 ```
 

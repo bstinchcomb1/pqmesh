@@ -15,7 +15,7 @@
 # fips_mode=1. The Go binaries do no cryptography.
 
 ARG BASE=ubuntu:24.04
-ARG GO_IMAGE=golang:1.24-bookworm
+ARG GO_IMAGE=golang:1.27-bookworm
 
 # ---- Go binaries (cross-compiled, static, no cgo) ---------------------------
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go
