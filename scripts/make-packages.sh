@@ -75,15 +75,16 @@ dpkg-deb --root-owner-group -Zxz --build "$D" "$OUT/pqmesh_${VER}_${DEB_ARCH}.de
 
 echo ">>> .rpm"
 T=$WORK/rpm; mkdir -p "$T"/{SPECS,BUILD,RPMS}
-RPM_VER=${VER%%-*}; RPM_REL=${VER#"$RPM_VER"}; RPM_REL=${RPM_REL#-}; RPM_REL=${RPM_REL:-1}; RPM_REL=${RPM_REL//-/.}
+RPM_VER=${VER%%-*}; RPM_REL=${VER#"$RPM_VER"}; RPM_REL=${RPM_REL#-}; RPM_REL=${RPM_REL//-/.}
+# a release is 1; a pre-release (0.1.0-preview.3) is 0.preview.3, which sorts below it
+if [ -n "$RPM_REL" ]; then RPM_REL=0.$RPM_REL; else RPM_REL=1; fi
 cat > "$T/SPECS/pqmesh.spec" <<SPEC
 Name:           pqmesh
 Version:        $RPM_VER
-Release:        0.$RPM_REL
+Release:        $RPM_REL
 Summary:        Post-quantum mesh VPN (CNSA 2.0, FIPS 140-3 provider)
 License:        GPL-2.0-or-later
 URL:            https://github.com/bstinchcomb1/pqmesh
-BuildArch:      $RPM_ARCH
 # prebuilt; the FIPS provider must stay byte-for-byte as built (its
 # integrity check), so nothing is stripped or rewritten
 AutoReqProv:    no
@@ -129,6 +130,8 @@ fi
 %config(noreplace) /etc/pqmesh/strongswan.conf
 %config(noreplace) /etc/pqmesh/pqmeshd.env
 SPEC
-rpmbuild -bb --quiet --define "_topdir $T" "$T/SPECS/pqmesh.spec" >/dev/null
+# --target, not BuildArch: rpmbuild refuses a foreign BuildArch ("No compatible
+# architectures found for build") when packaging arm64/armv7 on an x86 runner
+rpmbuild -bb --quiet --target "$RPM_ARCH" --define "_topdir $T" "$T/SPECS/pqmesh.spec" >/dev/null
 cp "$T"/RPMS/*/*.rpm "$OUT/"
 ls -la "$OUT"/pqmesh*"${DEB_ARCH}".deb "$OUT"/pqmesh-*"$RPM_ARCH".rpm
