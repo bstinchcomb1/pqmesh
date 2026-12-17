@@ -23,7 +23,7 @@ jobs:
           check-latest: true
       - name: dependencies
         run: |
-          sudo apt-get update -q
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross rpm
       - run: scripts/make-dist.sh "${GITHUB_REF_NAME}" "${{ matrix.arch }}" dist

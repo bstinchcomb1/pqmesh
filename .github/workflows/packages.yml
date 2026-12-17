@@ -32,7 +32,7 @@ jobs:
           cache: false
       - name: dependencies
         run: |
-          sudo apt-get update -q
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison rpm
       - run: scripts/make-dist.sh v0.0.0-ci amd64 dist
       - run: scripts/make-packages.sh dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz dist
