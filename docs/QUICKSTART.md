@@ -131,8 +131,7 @@ certificate: no proxy, no port forwarding. Details: [ROUTES.md](ROUTES.md).
   behind NAT cannot reach each other yet (no relay). Every device can always
   reach the control node.
 * **Platforms:** Linux and Docker (amd64, arm64, armv7) and Windows 10/11 (x64).
-  The Windows installer is not code-signed (SmartScreen asks once), and
-  strongSwan's Windows backend turns on IP forwarding while it runs. macOS builds
+  The Windows installer is not code-signed (SmartScreen asks once). macOS builds
   from source; its download comes in a later release.
 * **No independent security audit yet.** The FIPS 140-3 claims come with
   caveats your lab must review: [COMPLIANCE.md](COMPLIANCE.md).

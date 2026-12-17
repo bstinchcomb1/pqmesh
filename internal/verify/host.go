@@ -205,6 +205,36 @@ func CheckAntiSpoof(r *Report, libipsec bool, overlay string) {
 	}
 }
 
+// CheckForwarding reports, on Windows, interfaces that forward IPv4 packets:
+// strongSwan's EnableRouter() turned forwarding on for the whole PC until
+// pqmesh switched it off (kernel-iph.enable_router = no). Forwarding seen now
+// was turned on by something else (Hyper-V and WSL virtual switches do), so
+// it is a warning, not a failure. Elsewhere a node may route on purpose
+// (subnet routes), and the check is skipped.
+func CheckForwarding(r *Report) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	const L = "host/network"
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		`Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.Forwarding -eq 'Enabled' } | ForEach-Object { $_.InterfaceAlias }`).Output()
+	if err != nil {
+		r.add(L, "ip-forwarding", Info, "cannot read interfaces: %v", err)
+		return
+	}
+	var on []string
+	for _, ln := range strings.Split(string(out), "\n") {
+		if ln = strings.TrimSpace(ln); ln != "" {
+			on = append(on, ln)
+		}
+	}
+	if len(on) == 0 {
+		r.add(L, "ip-forwarding", Pass, "no interface forwards IPv4: this PC does not route between its networks")
+		return
+	}
+	r.add(L, "ip-forwarding", Warn, "IPv4 forwarding is on for %s: this PC routes between those networks (not pqmesh: Hyper-V and WSL switches turn it on)", strings.Join(on, ", "))
+}
+
 // CheckFailClosed verifies that traffic to overlay addresses without a tunnel
 // cannot leak to the underlay: the main routing table must hold an
 // unreachable/blackhole/prohibit route for the overlay range (Linux).

@@ -144,6 +144,11 @@ jobs:
           for ($i = 0; $i -lt 30; $i++) { if (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' -and $_.Namespace -contains '.corp.test' }) { break }; Start-Sleep 1 }
           if (-not (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' -and $_.Namespace -contains '.corp.test' })) { Fail 'no NRPT rule for corp.test' }
           Pass 'split DNS: NRPT rule for corp.test'
+          # tunnel traffic is received with weak host receive; IP forwarding stays off
+          $nwh = { @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected | Where-Object { $_.InterfaceAlias -ne 'pqmesh' -and $_.InterfaceAlias -notlike 'Loopback Pseudo-Interface*' -and $_.WeakHostReceive -ne 'Enabled' }) }
+          for ($i = 0; $i -lt 30; $i++) { if (-not (& $nwh)) { break }; Start-Sleep 1 }
+          if (& $nwh) { Fail "weak host receive off on $((& $nwh).InterfaceAlias -join ', ')" }
+          Pass 'weak host receive on the connected interfaces'
           & $d disconnect
           if ((& $d status 2>&1 | Out-String) -notmatch 'DISCONNECTED') { Fail 'disconnect' }
           for ($i = 0; $i -lt 30; $i++) { if (-not (Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'pqmesh' })) { break }; Start-Sleep 1 }
@@ -153,6 +158,8 @@ jobs:
           $v = & C:\pqmesh\bin\pqverify.exe --vici tcp://127.0.0.1:4502 2>&1 | Out-String; Write-Host $v
           if ($v -notmatch 'PASS +fips-provider') { Fail 'pqverify: FIPS provider' }
           Pass 'pqverify: FIPS provider'
+          if ($v -notmatch '(PASS|WARN) +ip-forwarding') { Fail 'pqverify: no ip-forwarding check' }
+          Pass 'pqverify: ip-forwarding checked'
           $p = Start-Process -FilePath C:\pqmesh\uninstall.exe -ArgumentList '/S' -Wait -PassThru
           Start-Sleep 5
           if (Get-Service pqmesh -ErrorAction SilentlyContinue) { Fail 'service left after uninstall' }
