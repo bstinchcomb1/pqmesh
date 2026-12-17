@@ -20,10 +20,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           cache: false
-          go-version-file: go.mod
+          go-version: '1.27'  # latest 1.27.x; go.mod keeps 1.24 as the minimum
+          check-latest: true
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
@@ -60,10 +61,11 @@ jobs:
         dataplane: [libipsec, mixed, kernel]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           cache: false
-          go-version-file: go.mod
+          go-version: '1.27'  # latest 1.27.x; go.mod keeps 1.24 as the minimum
+          check-latest: true
       - name: build dependencies
         run: |
           sudo apt-get update -q
@@ -72,7 +74,7 @@ jobs:
             xmlsec1 libxml2-utils python3-pysaml2 python3-jwcrypto python3-requests
       - name: cache toolchain
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /opt/pqmesh
           key: toolchain-lab-${{ runner.os }}-${{ hashFiles('third_party/**') }}
@@ -126,10 +128,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           cache: false
-          go-version-file: go.mod
+          go-version: '1.27'  # latest 1.27.x; go.mod keeps 1.24 as the minimum
+          check-latest: true
       - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm
@@ -140,7 +143,7 @@ jobs:
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross iproute2 iptables tcpdump jq python3 iperf3 ethtool conntrack
       - name: cache toolchains
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /opt/pqmesh

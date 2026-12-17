@@ -31,12 +31,12 @@ apt-get install -yq --no-install-recommends \
   qemu-user-static binfmt-support
 
 echo ">>> Go"
-need=1.24
+need=1.26   # oldest Go release still getting security fixes
 have=$(go version 2>/dev/null | grep -o 'go[0-9.]*' | head -1 | tr -d go || true)
 if [ -z "$have" ] || [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -1)" != "$need" ]; then
   arch=$(dpkg --print-architecture)
   v=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)
-  case "$v" in go1.2[4-9]*|go1.[3-9]*) ;; *) v=go1.24.7 ;; esac
+  case "$v" in go1.2[6-9]*|go1.[3-9]*) ;; *) echo "could not find the current Go release (got '$v')" >&2; exit 1 ;; esac
   curl -fsSL "https://go.dev/dl/$v.linux-$arch.tar.gz" | tar -C /usr/local -xz
   ln -sf /usr/local/go/bin/go /usr/local/bin/go
 fi
