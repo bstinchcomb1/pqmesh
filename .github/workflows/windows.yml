@@ -124,6 +124,10 @@ jobs:
           Pass 'both services running, start at boot'
           if (-not (Get-NetAdapter -Name pqmesh -ErrorAction SilentlyContinue)) { Fail 'no pqmesh adapter' }
           Pass 'pqmesh adapter'
+          $mp = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          if (($mp -split ';') -notcontains 'C:\pqmesh\bin') { Fail "C:\pqmesh\bin not on the system PATH: $mp" }
+          if ($mp -notmatch '%SystemRoot%|C:\\Windows\\system32') { Fail "system PATH damaged: $mp" }
+          Pass 'C:\pqmesh\bin on the system PATH'
           $d = 'C:\pqmesh\bin\pqmeshd.exe'
           $st = & $d status 2>&1 | Out-String
           if ($st -notmatch 'not enrolled') { Fail "status before enrolment: $st" }
@@ -165,6 +169,7 @@ jobs:
           if (Get-Service pqmesh -ErrorAction SilentlyContinue) { Fail 'service left after uninstall' }
           if (Get-NetAdapter -Name pqmesh -ErrorAction SilentlyContinue) { Fail 'adapter left after uninstall' }
           if ((Get-Service IKEEXT).StartType -ne 'Manual') { Fail 'IKEEXT not back to manual' }
+          if (([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -contains 'C:\pqmesh\bin') { Fail 'C:\pqmesh\bin left on the PATH' }
           Pass 'uninstall removed services and adapter; IKEEXT manual again'
       - name: logs
         if: always()
