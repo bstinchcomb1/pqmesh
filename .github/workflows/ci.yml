@@ -44,7 +44,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq shellcheck mandoc
+      - run: |
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
+          sudo apt-get install -yq shellcheck mandoc
       - run: shellcheck -S warning third_party/*.sh scripts/*.sh lab/*.sh deploy/docker/entrypoint.sh deploy/macos/charon-launch deploy/macos/uninstall.sh deploy/macos/pkg-scripts/*
       - name: man pages
         run: mandoc -T lint -W warning man/*
@@ -68,7 +70,7 @@ jobs:
           check-latest: true
       - name: build dependencies
         run: |
-          sudo apt-get update -q
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
             iproute2 iptables tcpdump jq iperf3 python3 ethtool conntrack \
             xmlsec1 libxml2-utils python3-pysaml2 python3-jwcrypto python3-requests
@@ -138,7 +140,7 @@ jobs:
           platforms: arm
       - name: dependencies
         run: |
-          sudo apt-get update -q
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross iproute2 iptables tcpdump jq python3 iperf3 ethtool conntrack
       - name: cache toolchains

@@ -35,7 +35,7 @@ jobs:
           check-latest: true
       - name: dependencies
         run: |
-          sudo apt-get update -q
+          { sudo apt-get update -q || echo "::warning::apt-get update failed for a repository (GitHub runner image); installing from the lists it did fetch"; }
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison \
             iproute2 iptables tcpdump jq iperf3 python3 ethtool conntrack
       - name: cache toolchain
