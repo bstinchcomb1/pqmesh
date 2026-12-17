@@ -4,7 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-17
+
+Windows hardening and a newer Go. Upgrade by installing over 0.1.0: the Windows installer,
+`.deb` and `.rpm` keep this device's key and enrolment.
+
+The known limitations of 0.1.0 still apply: no relay (one side of a tunnel must be
+reachable), an unsigned Windows installer, and no independent security audit yet.
 
 ### Security
 - Windows: the PC no longer forwards IP packets between its networks while pqmesh runs.

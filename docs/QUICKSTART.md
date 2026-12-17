@@ -2,7 +2,7 @@
 
 This sets up a small pqmesh network: one control node, a few devices, and
 access to an internal network behind one of them. It takes about fifteen
-minutes. pqmesh is young (v0.1.0): please read the limits at the end, and tell
+minutes. pqmesh is young (v0.1.1): please read the limits at the end, and tell
 us what breaks ([issues](https://github.com/bstinchcomb1/pqmesh/issues);
 security problems: [SECURITY.md](../SECURITY.md)).
 
@@ -22,7 +22,7 @@ Every other device needs only outbound access to those ports.
 docker run -d --name pqmesh-control --restart unless-stopped --network host \
     --cap-add NET_ADMIN --device /dev/net/tun -v pqmesh-control:/var/lib/pqmesh-control \
     -e PQMESH_CONTROL_ENDPOINT=<public or LAN address of this host> \
-    ghcr.io/bstinchcomb1/pqmesh:0.1.0 control
+    ghcr.io/bstinchcomb1/pqmesh:0.1.1 control
 docker logs pqmesh-control 2>&1 | grep 'pqmesh-control:'   # "serving on 100.96.0.1:8080"
 ```
 
@@ -66,7 +66,7 @@ their device is theirs, with their groups' access.
 docker run -d --name pqmesh --restart unless-stopped --network host \
     --cap-add NET_ADMIN --device /dev/net/tun -v pqmesh:/var/lib/pqmesh \
     -e PQMESH_NAME=web-1 -e PQMESH_JOIN_TOKEN='<token>' \
-    ghcr.io/bstinchcomb1/pqmesh:0.1.0
+    ghcr.io/bstinchcomb1/pqmesh:0.1.1
 ```
 
 **Linux desktops and servers** (Ubuntu 24.04+, Debian 13, Fedora 40+): install the
@@ -81,7 +81,7 @@ pqmeshd status
 
 Other distributions: the tarball's `sudo ./install.sh` does the same ([INSTALL.md](INSTALL.md)).
 
-**macOS** (Apple silicon): there is no download in 0.1.0 yet; build the package from
+**macOS** (Apple silicon): there is no download yet; build the package from
 source ([MACOS.md](MACOS.md)). Open `pqmesh-<version>-macos-arm64.pkg`, then copy the
 token or link, click the light in the menu bar and choose **Sign in (paste from
 clipboard)**. See [MACOS.md](MACOS.md).
@@ -125,7 +125,7 @@ ctl dns --domain corp.example.com --server 10.20.0.53
 `https://app.corp.example.com` now opens on alice-pc with the app's own
 certificate: no proxy, no port forwarding. Details: [ROUTES.md](ROUTES.md).
 
-## Limits of 0.1.0
+## Limits
 
 * **One side of every tunnel must be reachable.** Two devices that are both
   behind NAT cannot reach each other yet (no relay). Every device can always

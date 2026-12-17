@@ -12,4 +12,4 @@ resources:
   - service.yaml
 images:
   - name: ghcr.io/bstinchcomb1/pqmesh
-    newTag: "0.1.0"
+    newTag: "0.1.1"
