@@ -96,7 +96,7 @@ jobs:
           sudo tail -60 /var/log/pqmesh/charon.log 2>/dev/null || true
       - name: menu-bar app and installer package
         run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then v=$GITHUB_REF_NAME; else v=0.1.0-dev.${{ github.run_number }}; fi
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then v=$GITHUB_REF_NAME; else v=0.1.2-dev.${{ github.run_number }}; fi
           scripts/build-macos-pkg.sh "$v" "$RUNNER_TEMP/dist"
       - name: install the package, enrol, check the client, uninstall
         run: |

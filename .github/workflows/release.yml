@@ -41,7 +41,7 @@ jobs:
   windows:
     uses: ./.github/workflows/windows.yml
 
-  # macOS: no download in 0.1.0 (the package is built and tested by macos.yml)
+  # macOS: no download yet (the package is built and tested by macos.yml)
 
   publish:
     needs: [dist, windows]
