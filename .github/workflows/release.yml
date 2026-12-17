@@ -47,9 +47,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # only the downloads: windows.yml also uploads its throwaway test
+      # enrolment (win-ci-enrolment: a node key), which must not be released
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: dist-*
           merge-multiple: true
       - name: checksums (SHA-384, CNSA 2.0 hash)
         run: |
@@ -59,5 +62,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --draft \
+          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.exe dist/*.zip dist/SHA384SUMS --verify-tag --draft \
             --title "pqmesh ${GITHUB_REF_NAME}" --notes-file <(awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/ {p = index($0, "## [" v "]") == 1; next} p' CHANGELOG.md)
