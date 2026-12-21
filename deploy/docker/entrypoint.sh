@@ -238,7 +238,8 @@ case "$mode" in
     live ;;
   version)
     pqmeshd version; pqmesh-control version; pqverify --version
-    "$OSSL/bin/openssl" version; "$SW/sbin/swanctl" --version 2>/dev/null || true ;;
+    # the FIPS module's config exists only after fipsinstall (at start)
+    OPENSSL_CONF=/dev/null "$OSSL/bin/openssl" version; "$SW/sbin/swanctl" --version 2>/dev/null || true ;;
   shell)
     exec bash ;;
   node)

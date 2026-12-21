@@ -42,7 +42,21 @@ docker buildx build --platform linux/amd64,linux/arm/v7 \
 
 The image builds OpenSSL (with the FIPS provider from the validated tag) and strongSwan
 natively per platform, cross-compiles the static Go binaries, and ships a minimal Ubuntu
-24.04 runtime.
+24.04 runtime. For arm64 and arm/v7 that native build runs under emulation and takes hours.
+Releases instead take OpenSSL and strongSwan from the cross-compiled release tarballs
+(`scripts/make-dist.sh`), which takes minutes:
+
+```bash
+mkdir -p deploy/docker/prebuilt
+for a in amd64 arm64 armv7; do scripts/make-dist.sh v0.1.2 $a dist; done
+cp dist/pqmesh-v0.1.2-linux-*.tar.gz deploy/docker/prebuilt/
+docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 --build-arg TOOLCHAIN=prebuilt \
+    -f deploy/docker/Dockerfile -t registry.example/pqmesh:0.1.2 --push .
+```
+
+Either way the image holds no FIPS module configuration from the build machine: the
+entrypoint runs the provider's self-tests and writes it on the host that runs the
+container, at every start.
 
 ### Run on the appliance
 
