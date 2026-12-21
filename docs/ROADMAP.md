@@ -108,7 +108,13 @@ and no IP forwarding (weak host receive instead).
 
 * Code-sign the installer and programs.
 * Rekey in place: today WFP refuses a second SA for a tunnel, so each tunnel
-  re-authenticates every 35 to 45 minutes instead.
+  re-authenticates every 35 to 45 minutes instead (a sub-second pause). Cause, found in
+  strongSwan's kernel-wfp: every SA pair installs its own tunnel policy (provider context,
+  filters, routes), keyed by its SPI, so a rekeyed pair adds a second tunnel policy for
+  the same traffic and IPsecSaContextSetSpi fails (0x80320035). The fix is to install the
+  new SA context in the existing tunnel policy and hand the policy and routes over when
+  the old SA goes. Whether WFP takes two SA contexts on one tunnel policy at once (needed
+  for make-before-break) can only be tested on Windows.
 * An MSI for Intune and Group Policy deployment.
 * Evaluate a libipsec + Wintun backend to keep ESP inside the OpenSSL module.
 
