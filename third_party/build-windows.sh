@@ -68,7 +68,8 @@ echo ">>> strongSwan $STRONGSWAN_TAG: charon-svc (kernel-wfp) and swanctl"
       --enable-ikev2 --disable-ikev1 --enable-swanctl --enable-vici --enable-openssl \
       --enable-nonce --enable-pem --enable-pkcs8 --enable-x509 --enable-constraints \
       --enable-revocation --enable-pubkey --enable-counters --enable-socket-win --enable-kernel-wfp \
-      --enable-kernel-iph --with-swanctldir=swanctl --with-strongswan-conf=strongswan.conf >/dev/null
+      --enable-kernel-iph --enable-mediation \
+      --with-swanctldir=swanctl --with-strongswan-conf=strongswan.conf >/dev/null
   make -s -j"$JOBS" >/dev/null )
 mkdir -p "$STAGE/strongswan"
 install -m 0755 strongswan/src/charon-svc/.libs/charon-svc.exe "$STAGE/strongswan/" 2>/dev/null ||

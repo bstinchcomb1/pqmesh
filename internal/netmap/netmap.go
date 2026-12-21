@@ -52,6 +52,11 @@ type Node struct {
 	// Ports, in a peer entry, restricts traffic with that peer to these
 	// services; nil allows everything.
 	Ports *PortRules `json:"ports,omitempty"`
+	// Mediation: the node's charon has the IKEv2 Mediation Extension, so two
+	// nodes that are both behind NAT can connect directly through the control
+	// node's mediation server (hole punching; see swancfg.Mediated). The node
+	// reports it with its endpoints.
+	Mediation bool `json:"mediation,omitempty"`
 }
 
 // DNSRoute sends queries for names in Domain (and its subdomains) to

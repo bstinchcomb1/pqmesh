@@ -112,6 +112,7 @@ services:
 | `--keep-up SEL` | — | Peers to keep tunnels up to (repeatable): name, `tag:<t>`, `*`. |
 | `--endpoint IP[:port]` | — | Endpoint to report (repeatable). |
 | `--auto-endpoints` | off | Report local addresses. |
+| `--no-mediation` | off | No hole punching: peers that are both behind NAT then cannot reach each other. Also `PQMESH_NO_MEDIATION=1`. |
 | `--antispoof` | `auto` | `auto` or `off`. |
 | `--dpd-delay D` | `30s` | Dead-peer detection delay. |
 | `--start-action` | `trap` | `trap` or `start`. Windows always dials (`trap` is not usable with kernel-wfp; see docs/WINDOWS.md). |
