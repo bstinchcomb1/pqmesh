@@ -113,7 +113,17 @@ func CheckWire(r *Report, pcap, keyFile string, overlay netip.Prefix) {
 		// IKE_INTERMEDIATE must exist and (if decrypted) carry ML-KEM-1024.
 		inter := sa.Exchanges(cnsa2.ExchIKEIntermediate)
 		if len(inter) == 0 {
-			probs = append(probs, "no IKE_INTERMEDIATE exchange (ML-KEM-1024 not performed)")
+			if len(sa.Exchanges(cnsa2.ExchIKEAuth)) == 0 && len(sa.Exchanges(cnsa2.ExchCreateChildSA)) == 0 {
+				// Answered, then dropped before authenticating (both ends
+				// dialled at once, as two hole-punched peers can): it never
+				// carried anything. Its offers were checked above.
+				if len(probs) == 0 {
+					r.add(L, id, Info, "IKE_SA_INIT answered, then abandoned before IKE_AUTH (protected nothing); its proposals were CNSA 2.0")
+					continue
+				}
+			} else {
+				probs = append(probs, "no IKE_INTERMEDIATE exchange (ML-KEM-1024 not performed)")
+			}
 		}
 		mlkem := 0
 		for _, m := range inter {

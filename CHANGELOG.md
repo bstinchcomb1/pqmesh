@@ -7,16 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- Hole punching: two devices that are both behind NAT (most laptops, home and office
-  networks) now connect directly. Each keeps a mediation IKE_SA with the control node,
+- Hole punching (experimental, opt-in: `PQMESH_MEDIATION=1` or `--mediation` on the
+  control node and the devices): two devices that are both behind NAT (most laptops,
+  home and office networks) connect directly. Each keeps a mediation IKE_SA with the control node,
   which relays their addresses when one wants the other; the tunnel then runs directly
   between them, and the control node never carries their traffic. It uses strongSwan's
   IKEv2 Mediation Extension, which pqmesh patches to work with ML-KEM-1024 (its
   IKE_INTERMEDIATE exchange), to use SHA-384 for the connectivity checks, to keep a
   device's mediation IKE_SA from replacing its own tunnel with the control node, and to
   answer a relayed request only from a peer the rules allow (nobody else learns a
-  device's addresses). A pair with a public side is still dialled directly. Off with
-  `--no-mediation` or `PQMESH_NO_MEDIATION=1`. Still unreachable to each other: two
+  device's addresses). A pair with a public side is still dialled directly. It is off by
+  default until it holds up under rapid rule changes and restarts as well as the rest of
+  the mesh does (CI's operator scenarios). Still unreachable to each other: two
   devices whose NATs both change the port for every destination (no relay yet).
   `lab/nat.sh` tests it in CI.
 

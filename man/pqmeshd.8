@@ -177,12 +177,13 @@ only when they change).
 Report this endpoint (repeatable; overrides
 .BR \-\-auto\-endpoints ).
 .TP
-.B \-\-no\-mediation
-No hole punching (also
-.BR PQMESH_NO_MEDIATION=1 ).
-By default a device keeps a mediation IKE_SA with the control node when it has
-peers that are, like itself, behind NAT, and connects to them directly through
-it; with this flag those peers cannot reach each other.
+.B \-\-mediation
+Hole punching, experimental (also
+.BR PQMESH_MEDIATION=1 ;
+the control node needs it too).
+A device behind NAT keeps a mediation IKE_SA with the control node and connects
+directly to peers that are, like itself, behind NAT.
+Without it, two such devices cannot reach each other.
 .TP
 .BR \-\-antispoof " auto" | off
 Install and repair the rule that drops overlay\-addressed packets arriving

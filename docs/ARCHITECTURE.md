@@ -167,8 +167,9 @@ interop on hosts that support both.
 
 * **v0**: direct endpoints with RFC 3948 NAT-T. Peers without public endpoints are
   responder-only (`remote_addrs=%any`). Custom IKE ports are supported (Opengear).
-* **Hole punching** (strongSwan's IKEv2 Mediation Extension, RFC 5389-style connectivity
-  checks): two devices that are both behind NAT connect directly. Each keeps a mediation
+* **Hole punching** (experimental, opt-in: `PQMESH_MEDIATION=1`; strongSwan's IKEv2
+  Mediation Extension, RFC 5389-style connectivity checks): two devices that are both
+  behind NAT connect directly. Each keeps a mediation
   IKE_SA with the control node (no CHILD_SA, keyed like every other IKE_SA). When one
   wants the other, the control node relays their local and NAT-mapped addresses, both
   send authenticated connectivity checks, and the tunnel runs directly between them; the

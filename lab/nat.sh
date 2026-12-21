@@ -113,8 +113,8 @@ up() {
   nsenter -t "$(pid_of control)" -m -n -- "$BIN/pqmesh-control" serve --state "$LAB/state" >"$LAB/control.api.log" 2>&1 &
   sleep 1
   for n in "${NODES[@]}"; do
-    local args=()
-    [ "$n" != control ] && args=(--auto-endpoints)
+    local args=(--mediation)  # opt-in (experimental), on every node and the control node
+    [ "$n" != control ] && args+=(--auto-endpoints)
     nsenter -t "$(pid_of "$n")" -m -n -- env PQMESH_OPENSSL="$PQMESH_OPENSSL" "$BIN/pqmeshd" up \
         --dir "$LAB/$n" --vici "$VICI" "${args[@]}" >"$LAB/$n/agent.log" 2>&1 &
     echo $! >"$LAB/$n/agent.pid"
@@ -206,6 +206,10 @@ EOF
   done
   if [ $rc = 0 ]; then pass "pqverify: COMPLIANT on dev-a, dev-b and the control node"
   else fail "pqverify: $(grep -h FAIL "$LAB"/*/pqverify.txt | head -3 | tr '\n' ' ')"; fi
+  # the wire between the NATs: mediation, connectivity checks, hole-punched SAs
+  if "$BIN/pqverify" --no-host --pcap "$LAB/inet.pcap" --overlay 100.96.0.0/12 >"$LAB/wire.txt" 2>&1; then
+    pass "pqverify on the wire: $(grep -m1 result "$LAB/wire.txt")"
+  else fail "pqverify on the wire: $(grep -E 'FAIL' "$LAB/wire.txt" | head -3 | tr '\n' ' ')"; fi
 
   echo "== $FAILS failure(s)"
   [ "$FAILS" = 0 ]

@@ -139,7 +139,7 @@ func main() {
 	antispoof := fs.String("antispoof", "auto", "auto|off")
 	jsonLog := fs.Bool("log-json", false, "log as JSON")
 	dpd := fs.Duration("dpd-delay", 30*time.Second, "dead-peer detection delay")
-	noMed := fs.Bool("no-mediation", os.Getenv("PQMESH_NO_MEDIATION") != "", "no hole punching: peers that are both behind NAT stay unreachable to each other (PQMESH_NO_MEDIATION)")
+	med := fs.Bool("mediation", os.Getenv("PQMESH_MEDIATION") == "1", "hole punching (experimental): connect directly to peers that are, like this device, behind NAT, through the control node's mediation server; the control node needs it too (PQMESH_MEDIATION=1)")
 	// Test knobs (lab/soak.sh compresses days of key rotation into hours).
 	reauth := fs.Duration("reauth-time", 4*time.Hour, "IKE re-authentication interval (testing; keep the default in production)")
 	rekey := fs.Duration("rekey-time", time.Hour, "CHILD_SA rekey interval (testing; keep the default in production)")
@@ -178,7 +178,7 @@ func main() {
 			ReauthTime: secs(*reauth), ChildRekeyTime: secs(*rekey),
 			// kernel-wfp keeps a trap's block filter in front of the SA
 			NoTrap:    runtime.GOOS == "windows",
-			Mediation: !*noMed}, Log: log}
+			Mediation: *med}, Log: log}
 
 	// up is the device service: `pqmeshd up` in a console or under systemd
 	// and launchd, `pqmeshd service` under the Windows Service Control Manager.

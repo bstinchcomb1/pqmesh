@@ -203,7 +203,15 @@ port_children() { local c; c=$(children node-a pqmesh-node-b); grep -q 'to-tcp:'
 if wait_for 20 port_children; then
   pass "node-a's connection to node-b now has a tcp/8080 CHILD_SA and a drop policy for the rest"
 else fail "port children not loaded on node-a: $(children node-a pqmesh-node-b | tr -s ' \n' ' ')"; fi
-if wait_for 15 tcp_ok node-a node-b; then pass "node-a -> node-b tcp/8080 works"; else fail "node-a -> node-b tcp/8080 blocked"; fi
+if wait_for 15 tcp_ok node-a node-b; then pass "node-a -> node-b tcp/8080 works"; else
+  fail "node-a -> node-b tcp/8080 blocked"
+  # why (kernel and mixed data planes; not reproducible without kernel ESP)
+  for n in node-a node-b; do
+    echo "   --- $n SAs:"; in_node "$n" "$SW/sbin/swanctl" --uri "$VICI" --list-sas 2>&1 | sed 's/^/   /' | head -30
+    echo "   --- $n XFRM policies for 100.96/12:"; in_node "$n" ip xfrm policy 2>&1 | grep -A3 "100.96" | sed 's/^/   /' | head -30
+    echo "   --- $n listening on 8080:"; in_node "$n" ss -ltn 2>&1 | grep 8080 | sed 's/^/   /'
+  done
+fi
 if ! ping_ok node-a node-b; then pass "node-a -> node-b ping (icmp) is dropped"; else fail "icmp passed a tcp/8080-only rule"; fi
 if ! tcp_ok node-b node-a; then pass "node-b -> node-a tcp/8080 is dropped (the rule is one-way)"; else fail "reverse direction passed"; fi
 # back to the lab's full mesh
