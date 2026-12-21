@@ -8,3 +8,6 @@ third_party/_src/
 /pqmeshd
 /pqmesh-control
 /pqverify
+
+# release tarballs for the image build (TOOLCHAIN=prebuilt)
+deploy/docker/prebuilt/

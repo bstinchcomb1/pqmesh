@@ -3,7 +3,7 @@ name: docker
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # release tags: release.yml builds the image from the release tarballs
   pull_request:
     paths: ['deploy/docker/**', 'third_party/**', 'cmd/**', 'internal/**', 'go.mod']
   schedule:
@@ -21,8 +21,9 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  # arm64 and arm/v7 build under QEMU and take 3 to 4.5 hours: only release
-  # tags, manual runs and the weekly check build them; main pushes are amd64
+  # arm64 and arm/v7 build OpenSSL and strongSwan under QEMU and take 3 to 4.5
+  # hours: only manual runs and the weekly check build them (release images
+  # come from the cross-compiled tarballs, in release.yml); main is amd64
   ALL_PLATFORMS: ${{ (github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
 
 jobs:

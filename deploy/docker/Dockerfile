@@ -16,6 +16,13 @@
 
 ARG BASE=ubuntu:24.04
 ARG GO_IMAGE=golang:1.27-bookworm
+# Where /opt/pqmesh (OpenSSL with its FIPS provider, and strongSwan) comes from:
+#   native    built here, for each platform (under emulation for arm64 and
+#             arm/v7: hours);
+#   prebuilt  taken from the cross-compiled release tarballs that
+#             scripts/make-dist.sh makes, put in deploy/docker/prebuilt/
+#             (minutes; what releases use).
+ARG TOOLCHAIN=native
 
 # ---- Go binaries (cross-compiled, static, no cgo) ---------------------------
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go
@@ -46,7 +53,10 @@ RUN /src/third_party/build-openssl.sh /opt/pqmesh/openssl /build/openssl
 RUN /src/third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl /build/strongswan
 # Slim down. Never strip or otherwise modify fips.so: it is the validated
 # module binary and its integrity MAC is checked at load.
+# fipsmodule.cnf too: the entrypoint runs the self-tests and writes it on the
+# host that runs the image (fipsinstall), as the security policy requires
 RUN rm -rf /build /opt/pqmesh/openssl/include /opt/pqmesh/strongswan/include \
+           /opt/pqmesh/openssl/ssl/fipsmodule.cnf \
            /opt/pqmesh/openssl/lib/pkgconfig /opt/pqmesh/openssl/lib/cmake \
            /opt/pqmesh/openssl/lib/*.a /opt/pqmesh/strongswan/share/man \
  && find /opt/pqmesh -name '*.la' -delete \
@@ -54,6 +64,21 @@ RUN rm -rf /build /opt/pqmesh/openssl/include /opt/pqmesh/strongswan/include \
       | xargs -0 -r sh -c 'for f; do if file -b "$f" | grep -q ELF; then strip --strip-unneeded "$f"; fi; done' sh
 
 # ---- runtime ----------------------------------------------------------------
+# Release images: /opt/pqmesh from deploy/docker/prebuilt/
+# pqmesh-<version>-linux-<arch>.tar.gz, unpacked on the build machine (no
+# emulation). The tarball is built and cleaned like the native stage; it has
+# no fipsmodule.cnf, which the entrypoint makes at every start (fipsinstall).
+FROM --platform=$BUILDPLATFORM ${BASE} AS prebuilt
+ARG TARGETARCH TARGETVARIANT
+COPY deploy/docker/prebuilt/ /prebuilt/
+RUN set -e; arch=$TARGETARCH; [ "$arch" != arm ] || arch=armv7; \
+    set -- /prebuilt/pqmesh-*-linux-"$arch".tar.gz; \
+    [ $# = 1 ] && [ -f "$1" ] || { echo "need exactly one pqmesh-*-linux-$arch.tar.gz in deploy/docker/prebuilt/" >&2; exit 1; }; \
+    mkdir /x && tar -xzf "$1" -C /x && mkdir -p /opt/pqmesh && \
+    mv /x/*/opt/pqmesh/openssl /x/*/opt/pqmesh/strongswan /opt/pqmesh/
+
+FROM ${TOOLCHAIN} AS toolchain
+
 FROM ${BASE} AS runtime
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="pqmesh" \
@@ -64,7 +89,7 @@ LABEL org.opencontainers.image.title="pqmesh" \
 RUN apt-get update && apt-get install -y --no-install-recommends \
       iproute2 iptables ca-certificates tini \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=native /opt/pqmesh /opt/pqmesh
+COPY --from=toolchain /opt/pqmesh /opt/pqmesh
 COPY --from=go /out/ /usr/local/bin/
 COPY deploy/strongswan/strongswan.conf.in /opt/pqmesh/strongswan.conf.in
 COPY deploy/docker/entrypoint.sh /usr/local/bin/pqmesh-entrypoint
