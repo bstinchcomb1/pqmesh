@@ -93,9 +93,13 @@ func Mediated(m *netmap.NetMap, peer netmap.Node, o Options) bool {
 }
 
 // mediationConns returns the mediation connections this node needs: on a
-// device with mediated peers, one with the control node; on the control node,
-// one for every device that has the extension (who may then be relayed to
-// whom is decided by the devices: patch 0009).
+// device behind NAT (no public endpoint), one with the control node; on the
+// control node, one for every device that has the extension (who may then be
+// relayed to whom is decided by the devices: patch 0009).
+//
+// A device stays registered whether or not it has mediated peers right now:
+// when a rule change makes two devices peers, both get the new netmap at once,
+// and the one that sends first must find the other already registered.
 func mediationConns(m *netmap.NetMap, o Options) map[string]*vici.Message {
 	out := map[string]*vici.Message{}
 	if !o.Mediation || !m.Self.Mediation {
@@ -110,15 +114,10 @@ func mediationConns(m *netmap.NetMap, o Options) map[string]*vici.Message {
 		return out
 	}
 	ctl, ok := control(m)
-	if !ok || !ctl.Mediation {
-		return out
+	if !ok || !ctl.Mediation || hasPublic(m.Self.Endpoints) {
+		return out // a device others can dial is never mediated
 	}
-	for _, p := range m.Peers {
-		if Mediated(m, p, o) {
-			out[MediationConnName(ctl.Name)] = mediationConn(m, ctl, o, true)
-			break
-		}
-	}
+	out[MediationConnName(ctl.Name)] = mediationConn(m, ctl, o, true)
 	return out
 }
 

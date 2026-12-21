@@ -141,7 +141,9 @@ run() {
   else fail "dev-a cannot reach dev-b"; fi
   local direct
   in_node dev-a ping -c 3 -i 0.3 -I "$A" "$B" >/dev/null 2>&1; sleep 2  # let tcpdump write them out
-  direct=$(tcpdump -nr "$LAB/inet.pcap" 2>/dev/null | grep -cE "198.51.100.10.4500 > 198.51.100.20.4500: (UDP-encap: )?ESP|198.51.100.20.4500 > 198.51.100.10.4500: (UDP-encap: )?ESP")
+  # any ports: router B also NATs dev-c, so dev-b's mapping may not keep 4500
+  direct=$(tcpdump -nr "$LAB/inet.pcap" 2>/dev/null |
+    grep -cE "198\.51\.100\.10\.[0-9]+ > 198\.51\.100\.20\.[0-9]+: (UDP-encap: )?ESP|198\.51\.100\.20\.[0-9]+ > 198\.51\.100\.10\.[0-9]+: (UDP-encap: )?ESP")
   if [ "${direct:-0}" -gt 0 ]; then pass "the tunnel runs directly between the two NATs ($direct ESP packets; the control node relays none)"
   else fail "no ESP between the NATs"; fi
   if sw dev-a --list-sas --ike pqmesh-dev-b 2>/dev/null | grep -q "KE1_ML_KEM_1024"; then

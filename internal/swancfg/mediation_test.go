@@ -104,10 +104,15 @@ func TestMediatedConns(t *testing.T) {
 	if !KeptUp(m, peer(m, "node-b"), Options{Mediation: true, NoTrap: true}) {
 		t.Error("NoTrap: mediated peer not kept up")
 	}
-	// nothing mediated: no mediation IKE_SA with the control node
-	m.Peers[0].Endpoints = []string{"203.0.113.7"}
+	// no mediated peer right now: still registered, for when a rule adds one
+	m.Peers = m.Peers[1:]
+	if _, ok := Conns(m, o)[MediationConnName("control")]; !ok {
+		t.Error("device behind NAT not registered while it has no mediated peer")
+	}
+	// a device others can dial is never mediated, so it does not register
+	m.Self.Endpoints = []string{"203.0.113.50"}
 	if _, ok := Conns(m, o)[MediationConnName("control")]; ok {
-		t.Error("mediation connection without any mediated peer")
+		t.Error("mediation connection on a device with a public address")
 	}
 }
 
