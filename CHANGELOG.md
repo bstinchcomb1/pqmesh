@@ -22,6 +22,13 @@ All notable changes to this project are documented here. The format follows
   devices whose NATs both change the port for every destination (no relay yet).
   `lab/nat.sh` tests it in CI.
 
+### Changed
+- Release container images are built from the cross-compiled release tarballs
+  (Dockerfile `TOOLCHAIN=prebuilt`): minutes, where building OpenSSL and strongSwan for
+  arm64 and arm/v7 under emulation took 3 to 4.5 hours. The image no longer contains a
+  FIPS module configuration from the build machine; the entrypoint already wrote it at
+  every start, after running the provider's self-tests.
+
 ### Fixed
 - Linux with kernel IPsec: a peer reached only through service-specific rules (`acl
   --port`) could not be reached at all. strongSwan installs no route for a policy that
