@@ -464,8 +464,10 @@ func (s *State) Remove(name string) error {
 	})
 }
 
-// UpdateEndpoints records a node's currently reachable underlay endpoints.
-func (s *State) UpdateEndpoints(name string, eps []string) error {
+// UpdateEndpoints records what a node reports about itself: its endpoints
+// (nil: unchanged) and whether it has the Mediation Extension (nil:
+// unchanged).
+func (s *State) UpdateEndpoints(name string, eps []string, mediation *bool) error {
 	for _, e := range eps {
 		if err := ValidateEndpoint(e); err != nil {
 			return err
@@ -479,11 +481,16 @@ func (s *State) UpdateEndpoints(name string, eps []string) error {
 		if !ok {
 			return fmt.Errorf("unknown node %q", name)
 		}
-		if equal(n.Endpoints, eps) {
-			s.Version-- // no change: don't bump the netmap version
-			return nil
+		changed := false
+		if eps != nil && !equal(n.Endpoints, eps) {
+			n.Endpoints, changed = eps, true
 		}
-		n.Endpoints = eps
+		if mediation != nil && n.Mediation != *mediation {
+			n.Mediation, changed = *mediation, true
+		}
+		if !changed {
+			s.Version-- // no change: don't bump the netmap version
+		}
 		return nil
 	})
 }

@@ -139,6 +139,7 @@ func main() {
 	antispoof := fs.String("antispoof", "auto", "auto|off")
 	jsonLog := fs.Bool("log-json", false, "log as JSON")
 	dpd := fs.Duration("dpd-delay", 30*time.Second, "dead-peer detection delay")
+	med := fs.Bool("mediation", os.Getenv("PQMESH_MEDIATION") == "1", "hole punching (experimental): connect directly to peers that are, like this device, behind NAT, through the control node's mediation server; the control node needs it too (PQMESH_MEDIATION=1)")
 	// Test knobs (lab/soak.sh compresses days of key rotation into hours).
 	reauth := fs.Duration("reauth-time", 4*time.Hour, "IKE re-authentication interval (testing; keep the default in production)")
 	rekey := fs.Duration("rekey-time", time.Hour, "CHILD_SA rekey interval (testing; keep the default in production)")
@@ -176,7 +177,8 @@ func main() {
 		Opts: swancfg.Options{StartAction: *start, KeepUp: keepUp, DPDDelay: secs(*dpd),
 			ReauthTime: secs(*reauth), ChildRekeyTime: secs(*rekey),
 			// kernel-wfp keeps a trap's block filter in front of the SA
-			NoTrap: runtime.GOOS == "windows"}, Log: log}
+			NoTrap:    runtime.GOOS == "windows",
+			Mediation: *med}, Log: log}
 
 	// up is the device service: `pqmeshd up` in a console or under systemd
 	// and launchd, `pqmeshd service` under the Windows Service Control Manager.
@@ -416,7 +418,7 @@ func run(ctx context.Context, d *daemon, nmPath string, port int,
 	interval, heal time.Duration, antispoof string, autoEP bool, eps []string, log *slog.Logger) {
 	a := d.a
 	go healLoop(ctx, d, heal, antispoof, log)
-	if len(eps) > 0 || autoEP {
+	if len(eps) > 0 || autoEP || a.Mediation() { // the capability is reported with the endpoints
 		go endpointLoop(ctx, d, port, eps, autoEP, log)
 	}
 
@@ -479,12 +481,13 @@ func sleep(ctx context.Context, d time.Duration) {
 // when the answer changes, e.g. after a failover to the cellular modem.
 func endpointLoop(ctx context.Context, d *daemon, port int, eps []string, autoEP bool, log *slog.Logger) {
 	var reported []string
+	var medReported *bool // the hole-punching capability, as last reported
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
 		m := d.netmap()
 		if d.isDown() {
-			reported = nil // report again after reconnecting
+			reported, medReported = nil, nil // report again after reconnecting
 			select {
 			case <-ctx.Done():
 				return
@@ -496,12 +499,16 @@ func endpointLoop(ctx context.Context, d *daemon, port int, eps []string, autoEP
 		if len(want) == 0 && autoEP {
 			want = agent.LocalEndpoints(m.OverlayCIDR)
 		}
-		if len(want) > 0 && strings.Join(want, ",") != strings.Join(reported, ",") {
-			if err := agent.ReportEndpoints(ctx, m, port, want); err != nil {
+		med := d.a.Mediation()
+		// the capability is sent until the netmap shows it (once per value:
+		// an older control server ignores it)
+		medNews := m.Self.Mediation != med && (medReported == nil || *medReported != med)
+		if (len(want) > 0 && strings.Join(want, ",") != strings.Join(reported, ",")) || medNews {
+			if err := agent.ReportEndpoints(ctx, m, port, want, med); err != nil {
 				log.Warn("report endpoints", "err", err)
 			} else {
-				log.Info("reported endpoints", "endpoints", want)
-				reported = want
+				log.Info("reported endpoints", "endpoints", want, "mediation", med)
+				reported, medReported = want, &med
 			}
 		}
 		select {

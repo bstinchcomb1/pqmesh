@@ -48,6 +48,11 @@ command: `pqverify`.
 
 * **Mesh**: a stable overlay address per node, on-demand SAs, tag-based ACLs, MOBIKE
   roaming (it survives WAN failover), and endpoint reporting.
+* **Hole punching** (experimental, opt-in): two devices that are both behind NAT connect
+  directly. The control
+  node introduces them (strongSwan's IKEv2 Mediation Extension, patched for ML-KEM and
+  SHA-384) and never carries their traffic; a device only answers introductions from
+  peers the rules allow.
 * **Join tokens**: `pqmesh-control authkey --create` prints a token; `pqmeshd join
   <token> --name web-1` enrols a device. The token's one-time ML-DSA-87 key signs the
   request, so even enrolment is post-quantum authenticated, and the device checks the CA

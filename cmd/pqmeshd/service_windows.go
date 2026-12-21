@@ -31,12 +31,18 @@ const (
 
 func winPath(p ...string) string { return filepath.Join(append([]string{winPrefix}, p...)...) }
 
-// serviceEnv is what both services need: the FIPS provider's configuration.
+// serviceEnv is what both services need: the FIPS provider's configuration,
+// and hole punching (experimental) when PQMESH_MEDIATION=1 was set for the
+// install (`setx /M PQMESH_MEDIATION 1`, then `pqmeshd install` again).
 func serviceEnv() []string {
-	return []string{
+	env := []string{
 		"OPENSSL_CONF=" + winPath("openssl", "ssl", "openssl.cnf"),
 		"PQMESH_OPENSSL=" + winPath("openssl"),
 	}
+	if os.Getenv("PQMESH_MEDIATION") == "1" {
+		env = append(env, "PQMESH_MEDIATION=1")
+	}
+	return env
 }
 
 // serviceLog is the agent's log when it runs as a service (no console):

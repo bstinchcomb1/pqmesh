@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bstinchcomb1/pqmesh/internal/netmap"
@@ -44,7 +45,22 @@ type Agent struct {
 	// last applied (persisted next to the key, so a restarted agent still
 	// notices an access-rule change).
 	childSig map[string]string
+	// noMediation: charon refused a mediation connection (built without
+	// the Mediation Extension), so this agent stopped asking for them
+	noMediation atomic.Bool
 }
+
+// opts is Opts as the agent uses it: without mediation once charon refused it.
+// Apply, the heal loop and the endpoint loop run concurrently.
+func (a *Agent) opts() swancfg.Options {
+	o := a.Opts
+	o.Mediation = o.Mediation && !a.noMediation.Load()
+	return o
+}
+
+// Mediation reports whether this node asks for hole punching: what it
+// reports to the control server.
+func (a *Agent) Mediation() bool { return a.opts().Mediation }
 
 type dialState struct {
 	next  time.Time
@@ -102,7 +118,7 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 		}
 	}
 
-	want := swancfg.Conns(m, a.Opts)
+	want := swancfg.Conns(m, a.opts())
 	names := make([]string, 0, len(want))
 	for n := range want {
 		names = append(names, n)
@@ -114,6 +130,13 @@ func (a *Agent) Apply(m *netmap.NetMap) error {
 	a.closeStaleChildren(c, want, netmap.PEMHash(m.CAPEM))
 	for _, name := range names {
 		if _, err := c.Command("load-conn", vici.NewMessage().Set(name, want[name])); err != nil {
+			if a.opts().Mediation && want[name].Str("mediation")+want[name].Str("mediated_by") != "" {
+				// a charon built without the Mediation Extension rejects
+				// these options: carry on without hole punching
+				a.log().Warn("charon refused a mediation connection; hole punching is off", "conn", name, "err", err)
+				a.noMediation.Store(true)
+				return a.Apply(m)
+			}
 			return fmt.Errorf("load-conn %s: %w", name, err)
 		}
 	}
@@ -180,11 +203,12 @@ func (a *Agent) Missing(m *netmap.NetMap) ([]string, error) {
 		loaded[n] = true
 	}
 	var miss []string
-	for _, p := range m.SortedPeers() {
-		if !loaded[swancfg.ConnName(p.Name)] {
-			miss = append(miss, swancfg.ConnName(p.Name))
+	for name := range swancfg.Conns(m, a.opts()) {
+		if !loaded[name] {
+			miss = append(miss, name)
 		}
 	}
+	sort.Strings(miss)
 	return miss, nil
 }
 
@@ -196,7 +220,7 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 	var want []string
 	children := map[string][]string{}
 	for _, p := range m.SortedPeers() {
-		if swancfg.KeptUp(m, p, a.Opts) {
+		if swancfg.KeptUp(m, p, a.opts()) {
 			name := swancfg.ConnName(p.Name)
 			want = append(want, name)
 			if a.Opts.NoTrap {
@@ -205,6 +229,12 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 			} else {
 				children[name] = []string{swancfg.FirstChild(m, p)}
 			}
+		}
+	}
+	for name, conn := range swancfg.Conns(m, a.opts()) {
+		if conn.Str("mediation") == "yes" && conn.Str("keyingtries") == "0" {
+			want = append(want, name) // the device's mediation IKE_SA: no CHILD_SA
+			children[name] = []string{""}
 		}
 	}
 	if len(want) == 0 {
@@ -260,8 +290,11 @@ func (a *Agent) EnsureUp(m *netmap.NetMap) ([]string, error) {
 		}
 		ds.next = now.Add(ds.delay)
 		// timeout -1: return at once, charon carries on (and retries).
-		if _, err := c.Command("initiate", vici.NewMessage().Set("child", child).Set("ike", conn).
-			Set("timeout", "-1").Set("init-limits", "no")); err != nil {
+		req := vici.NewMessage().Set("ike", conn).Set("timeout", "-1").Set("init-limits", "no")
+		if child != "" {
+			req.Set("child", child)
+		}
+		if _, err := c.Command("initiate", req); err != nil {
 			return fmt.Errorf("initiate %s: %w", conn, err)
 		}
 		started = append(started, conn)
@@ -459,8 +492,13 @@ func Fetch(ctx context.Context, m *netmap.NetMap, port int, wait time.Duration) 
 }
 
 // ReportEndpoints tells the control server where this node can be reached.
-func ReportEndpoints(ctx context.Context, m *netmap.NetMap, port int, eps []string) error {
-	b, _ := json.Marshal(map[string][]string{"endpoints": eps})
+func ReportEndpoints(ctx context.Context, m *netmap.NetMap, port int, eps []string, mediation bool) error {
+	// no endpoints: leave the ones the control server has (an operator may
+	// have set them) and report only the capability
+	b, _ := json.Marshal(struct {
+		Endpoints []string `json:"endpoints,omitempty"`
+		Mediation bool     `json:"mediation"`
+	}{eps, mediation})
 	ctx, cancel := context.WithTimeout(ctx, ReportTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL(m, port, "/v1/endpoints"), bytes.NewReader(b))

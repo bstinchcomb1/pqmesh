@@ -271,7 +271,10 @@ func (s *Server) endpoints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		// absent: unchanged (a node that only reports its capabilities)
 		Endpoints []string `json:"endpoints"`
+		// absent (older agents): unchanged
+		Mediation *bool `json:"mediation"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -285,7 +288,7 @@ func (s *Server) endpoints(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := st.UpdateEndpoints(name, req.Endpoints); err != nil {
+	if err := st.UpdateEndpoints(name, req.Endpoints, req.Mediation); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

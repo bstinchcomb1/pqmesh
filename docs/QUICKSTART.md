@@ -127,9 +127,11 @@ certificate: no proxy, no port forwarding. Details: [ROUTES.md](ROUTES.md).
 
 ## Limits
 
-* **One side of every tunnel must be reachable.** Two devices that are both
-  behind NAT cannot reach each other yet (no relay). Every device can always
-  reach the control node.
+* **Two devices that are both behind NAT** can reach each other only with hole punching,
+  which is experimental and off by default: set `PQMESH_MEDIATION=1` on the control node
+  and the devices (docs/CONFIGURATION.md). Even then, two devices whose NATs both change
+  the port for every destination ("hard NAT", common on carrier-grade NAT) cannot reach
+  each other yet (no relay). Every device can always reach the control node.
 * **Platforms:** Linux and Docker (amd64, arm64, armv7) and Windows 10/11 (x64).
   The Windows installer is not code-signed (SmartScreen asks once). macOS builds
   from source; its download comes in a later release.

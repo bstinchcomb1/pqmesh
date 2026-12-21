@@ -55,6 +55,10 @@ type Options struct {
 	// either (kernel-wfp has none): traffic with no SA ends at the overlay
 	// route, which leads nowhere, so the overlay still fails closed.
 	NoTrap bool
+	// Mediation: this node's charon has the IKEv2 Mediation Extension
+	// (pqmesh's patches 0006-0009), and peers that are both behind NAT connect
+	// through the control node's mediation server (see Mediated).
+	Mediation bool
 }
 
 func (o *Options) defaults() {
@@ -112,8 +116,8 @@ func remoteAddrs(n netmap.Node) (addrs []string, port int) {
 // established (see Options.KeepUp). A peer with no known endpoint cannot be
 // dialled and is never kept up.
 func KeptUp(m *netmap.NetMap, peer netmap.Node, o Options) bool {
-	if len(peer.Endpoints) == 0 {
-		return false
+	if len(peer.Endpoints) == 0 && !Mediated(m, peer, o) {
+		return false // nobody can dial it: wait for it to dial in
 	}
 	if o.NoTrap {
 		return true
@@ -251,6 +255,13 @@ func Conn(m *netmap.NetMap, peer netmap.Node, o Options) *vici.Message {
 	if keep {
 		c.Set("keyingtries", "0") // retry until the link comes back
 	}
+	if Mediated(m, peer, o) {
+		// dial through the control node's mediation server (hole punching);
+		// the peer registered there under its certificate's subject
+		ctl, _ := control(m)
+		c.Set("mediated_by", MediationConnName(ctl.Name)).
+			Set("mediation_peer", peer.Subject)
+	}
 	c.Set("local-1", local).
 		Set("remote-1", remote).
 		Set("children", children)
@@ -373,7 +384,7 @@ func PortChildren(self, peer netip.Addr, r *netmap.PortRules) []PortChild {
 
 // Conns renders every peer connection keyed by connection name.
 func Conns(m *netmap.NetMap, o Options) map[string]*vici.Message {
-	out := map[string]*vici.Message{}
+	out := mediationConns(m, o)
 	for _, p := range m.SortedPeers() {
 		out[ConnName(p.Name)] = Conn(m, p, o)
 	}

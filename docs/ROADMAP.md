@@ -50,11 +50,13 @@ on hardware.
 
 ## M2: NAT traversal and reachability (≈ 6 weeks)
 
-* IKEv2 Mediation Extension with the control node as mediation server, plus endpoint
-  discovery (`POST /v1/endpoints`).
+* ~~IKEv2 Mediation Extension with the control node as mediation server, plus endpoint
+  discovery (`POST /v1/endpoints`).~~ Done after 0.1.1 (docs/ARCHITECTURE.md, NAT
+  traversal; `lab/nat.sh`).
 * An ESP-in-UDP relay that never decrypts. Treat relay selection like DERP regions.
-  Two appliances that are both behind carrier-grade NAT can only reach each other
-  through it. Today they each reach the servers they keep tunnels up to.
+  Two nodes whose NATs both change the port for each destination ("hard NAT", common
+  with carrier-grade NAT) can only reach each other through it. Today they each reach
+  the servers they keep tunnels up to.
 * A TCP/443 fallback for networks that block UDP entirely. strongSwan has no RFC 9329
   TCP encapsulation, so this would carry the ESP-in-UDP datagrams over a TLS stream
   to the relay. It would be used only when UDP fails, because TCP-in-TCP stalls on

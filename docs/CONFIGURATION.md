@@ -33,6 +33,7 @@ argument picks the mode: `node` (default), `control`, `keygen`, `verify`,
 | `PQMESH_MTU` | `1400` | Overlay MTU, 1280–1440. Use 1280 over cellular backhaul. |
 | `PQMESH_DPD_DELAY` | `30s` | Dead-peer detection delay. Longer: less idle traffic on metered links, slower failover. |
 | `PQMESH_INTERVAL` | `10m` | Netmap long-poll period. Changes arrive at once; an idle node sends one ~300-byte request per period. |
+| `PQMESH_MEDIATION` | — | `1`: hole punching (experimental) between devices that are both behind NAT. Set it on the control node and on the devices. |
 | `PQMESH_KEEP_UP` | — | Comma-separated peers to dial and keep up: node names, `tag:<t>` or `*`. The control node is always kept up. Needed behind carrier-grade NAT (5G/LTE). |
 | `PQMESH_ANTISPOOF` | `auto` | `auto`: drop overlay-sourced packets that did not come through a tunnel. `off`: no rule (only if something else enforces it). |
 | `PQMESH_AUTO_ENDPOINTS` | `0` | `1`: report this host's addresses to the control server so peers can dial it. |
@@ -112,6 +113,7 @@ services:
 | `--keep-up SEL` | — | Peers to keep tunnels up to (repeatable): name, `tag:<t>`, `*`. |
 | `--endpoint IP[:port]` | — | Endpoint to report (repeatable). |
 | `--auto-endpoints` | off | Report local addresses. |
+| `--mediation` | off | Hole punching (experimental): connect directly to peers that are, like this device, behind NAT. Also `PQMESH_MEDIATION=1`. The control node needs it too (Docker: `-e PQMESH_MEDIATION=1`). Windows: `setx /M PQMESH_MEDIATION 1`, then `pqmeshd install` again (keeps the enrolment). Linux packages: `PQMESH_MEDIATION=1` in `/etc/pqmesh/pqmeshd.env`. |
 | `--antispoof` | `auto` | `auto` or `off`. |
 | `--dpd-delay D` | `30s` | Dead-peer detection delay. |
 | `--start-action` | `trap` | `trap` or `start`. Windows always dials (`trap` is not usable with kernel-wfp; see docs/WINDOWS.md). |

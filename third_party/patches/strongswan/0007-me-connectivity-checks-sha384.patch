@@ -1,0 +1,52 @@
+From: pqmesh
+Subject: mediation: SHA-384 for connectivity check signatures
+
+The Mediation Extension authenticates connectivity checks with
+SHA1(MID | ME_CONNECTID | ME_ENDPOINT | ME_CONNECTKEY). Use SHA-384, the
+CNSA 2.0 hash, and expect its length in ME_CONNECTAUTH. Both ends must be
+patched; pqmesh only talks to pqmesh.
+---
+--- a/src/libcharon/sa/ikev2/connect_manager.c
++++ b/src/libcharon/sa/ikev2/connect_manager.c
+@@ -848,7 +848,7 @@
+ 	key_chunk = (checklist->is_initiator && outbound) || (!checklist->is_initiator && !outbound)
+ 					? checklist->initiator.key : checklist->responder.key;
+ 
+-	/* signature = SHA1( MID | ME_CONNECTID | ME_ENDPOINT | ME_CONNECTKEY ) */
++	/* signature = SHA384( MID | ME_CONNECTID | ME_ENDPOINT | ME_CONNECTKEY ) */
+ 	sig_chunk = chunk_cat("cccc", mid_chunk, check->connect_id,
+ 						  check->endpoint_raw, key_chunk);
+ 	if (!this->hasher->allocate_hash(this->hasher, sig_chunk, &sig_hash))
+@@ -1623,7 +1623,7 @@
+ 			.process_check = _process_check,
+ 			.stop_checks = _stop_checks,
+ 		},
+-		.hasher = lib->crypto->create_hasher(lib->crypto, HASH_SHA1),
++		.hasher = lib->crypto->create_hasher(lib->crypto, HASH_SHA384),
+ 		.mutex = mutex_create(MUTEX_TYPE_DEFAULT),
+ 		.checklists = linked_list_create(),
+ 		.initiated = linked_list_create(),
+--- a/src/libcharon/encoding/payloads/notify_payload.c
++++ b/src/libcharon/encoding/payloads/notify_payload.c
+@@ -467,12 +467,19 @@
+ 		}
+ 		case NAT_DETECTION_SOURCE_IP:
+ 		case NAT_DETECTION_DESTINATION_IP:
+-		case ME_CONNECTAUTH:
+-		{
++		{	/* SHA-1, fixed by RFC 7296 */
+ 			if (this->notify_data.len != HASH_SIZE_SHA1)
+ 			{
+ 				bad_length = TRUE;
+ 			}
++			break;
++		}
++		case ME_CONNECTAUTH:
++		{	/* SHA-384 (see connect_manager.c) */
++			if (this->notify_data.len != HASH_SIZE_SHA384)
++			{
++				bad_length = TRUE;
++			}
+ 			break;
+ 		}
+ 		case INVALID_SYNTAX:

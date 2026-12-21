@@ -1,0 +1,36 @@
+From: pqmesh
+Subject: ike-me: wait through IKE_INTERMEDIATE exchanges
+
+With an additional key exchange (RFC 9370, here ML-KEM-1024) an
+IKE_INTERMEDIATE exchange comes between IKE_SA_INIT and IKE_AUTH. The
+mediation tasks treated it as the end of the exchange: the mediation server
+never registered the peer (ME_CONNECT then fails: "peer is not online"), and
+the client never asked for its server-reflexive endpoint, without which
+hole punching cannot work. Keep both tasks running until IKE_AUTH.
+---
+--- a/src/libcharon/sa/ikev2/tasks/ike_me.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_me.c
+@@ -473,6 +473,11 @@
+ 			this->ike_sa->float_ports(this->ike_sa);
+ 			return NEED_MORE;
+ 		}
++		case IKE_INTERMEDIATE:
++		{	/* additional key exchanges (RFC 9370), e.g. ML-KEM, come between
++			 * IKE_SA_INIT and IKE_AUTH: not done yet */
++			return NEED_MORE;
++		}
+ 		case IKE_AUTH:
+ 		{
+ 			process_payloads(this, message);
+@@ -663,6 +668,11 @@
+ 			message->add_notify(message, FALSE, ME_MEDIATION, chunk_empty);
+ 			return NEED_MORE;
+ 		}
++		case IKE_INTERMEDIATE:
++		{	/* additional key exchanges (RFC 9370) before IKE_AUTH, where the
++			 * peer gets registered */
++			return NEED_MORE;
++		}
+ 		case IKE_AUTH:
+ 		{
+ 			endpoint_notify_t *endpoint;

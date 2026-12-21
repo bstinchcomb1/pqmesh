@@ -177,6 +177,14 @@ only when they change).
 Report this endpoint (repeatable; overrides
 .BR \-\-auto\-endpoints ).
 .TP
+.B \-\-mediation
+Hole punching, experimental (also
+.BR PQMESH_MEDIATION=1 ;
+the control node needs it too).
+A device behind NAT keeps a mediation IKE_SA with the control node and connects
+directly to peers that are, like itself, behind NAT.
+Without it, two such devices cannot reach each other.
+.TP
 .BR \-\-antispoof " auto" | off
 Install and repair the rule that drops overlay\-addressed packets arriving
 outside the tunnels when ESP runs in userspace (default auto).

@@ -376,3 +376,15 @@ func TestWithoutLocal(t *testing.T) {
 		t.Fatalf("filtered %v, original %v", c.Peers[1].Routes, m.Peers[1].Routes)
 	}
 }
+
+func TestPortRoutePeers(t *testing.T) {
+	m := &netmap.NetMap{Peers: []netmap.Node{
+		{Name: "web", OverlayIP: netip.MustParseAddr("100.96.0.3"), Ports: &netmap.PortRules{}},
+		{Name: "all", OverlayIP: netip.MustParseAddr("100.96.0.4")},
+		{Name: "lan-only", OverlayIP: netip.MustParseAddr("100.96.0.5"), Ports: &netmap.PortRules{}, NoDevice: true},
+	}}
+	got := portRoutePeers(m)
+	if len(got) != 1 || got[0] != netip.MustParseAddr("100.96.0.3") {
+		t.Fatalf("portRoutePeers = %v, want only the peer reached through port-specific children", got)
+	}
+}

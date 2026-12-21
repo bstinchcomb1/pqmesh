@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Hole punching (experimental, opt-in: `PQMESH_MEDIATION=1` or `--mediation` on the
+  control node and the devices): two devices that are both behind NAT (most laptops,
+  home and office networks) connect directly. Each keeps a mediation IKE_SA with the control node,
+  which relays their addresses when one wants the other; the tunnel then runs directly
+  between them, and the control node never carries their traffic. It uses strongSwan's
+  IKEv2 Mediation Extension, which pqmesh patches to work with ML-KEM-1024 (its
+  IKE_INTERMEDIATE exchange), to use SHA-384 for the connectivity checks, to keep a
+  device's mediation IKE_SA from replacing its own tunnel with the control node, and to
+  answer a relayed request only from a peer the rules allow (nobody else learns a
+  device's addresses). A pair with a public side is still dialled directly. It is off by
+  default until it holds up under rapid rule changes and restarts as well as the rest of
+  the mesh does (CI's operator scenarios). Still unreachable to each other: two
+  devices whose NATs both change the port for every destination (no relay yet).
+  `lab/nat.sh` tests it in CI.
+
+### Fixed
+- Linux with kernel IPsec: a peer reached only through service-specific rules (`acl
+  --port`) could not be reached at all. strongSwan installs no route for a policy that
+  names a port, so connections met the overlay's unreachable route before the IPsec
+  policy. The agent now routes such peers itself; anything the rules do not allow still
+  meets the pair's drop policy. (libipsec, macOS and Windows were not affected.)
+- CI: lab and scenario failures no longer pass unnoticed behind `| tee`
+  (`shell: bash`, with `pipefail`). That is how the bug above showed up.
+
 ## [0.1.1] - 2026-12-17
 
 Windows hardening and a newer Go. Upgrade by installing over 0.1.0: the Windows installer,

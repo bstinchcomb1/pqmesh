@@ -167,8 +167,21 @@ interop on hosts that support both.
 
 * **v0**: direct endpoints with RFC 3948 NAT-T. Peers without public endpoints are
   responder-only (`remote_addrs=%any`). Custom IKE ports are supported (Opengear).
-* **M2**: strongSwan's IKEv2 Mediation Extension. It is already compiled in
-  (`--enable-mediation`). The control node acts as mediation server for hole punching.
+* **Hole punching** (experimental, opt-in: `PQMESH_MEDIATION=1`; strongSwan's IKEv2
+  Mediation Extension, RFC 5389-style connectivity checks): two devices that are both
+  behind NAT connect directly. Each keeps a mediation
+  IKE_SA with the control node (no CHILD_SA, keyed like every other IKE_SA). When one
+  wants the other, the control node relays their local and NAT-mapped addresses, both
+  send authenticated connectivity checks, and the tunnel runs directly between them; the
+  control node never carries their traffic. A pair is mediated when both support it and
+  neither has a public endpoint (`swancfg.Mediated`); a pair with a public side keeps
+  dialling it directly. pqmesh patches strongSwan for this (0006: the extension with
+  ML-KEM's IKE_INTERMEDIATE exchange; 0007: SHA-384 for the checks; 0008: a mediation
+  IKE_SA gets the control node's mediation connection, so it does not replace the device's
+  own tunnel; 0009: a device answers a relayed request only from a peer it has a mediated
+  connection with, which exists only where the rules allow, so nobody else learns its
+  addresses). It fails when both NATs change the port for each new destination
+  ("hard NAT"), which needs the relay below. `lab/nat.sh` tests it.
 * **M2**: relay fallback, where a relay forwards ESP-in-UDP without decrypting it (like
   DERP). Hub relaying that re-encrypts is explicitly rejected: it would expose plaintext
   on the relay.

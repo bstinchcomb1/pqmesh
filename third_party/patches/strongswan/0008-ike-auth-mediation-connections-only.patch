@@ -1,0 +1,61 @@
+From: pqmesh
+Subject: ike-auth: give mediation requests mediation connections only
+
+A mediation server accepted ME_MEDIATION on whatever connection matched the
+peer (see the FIXME in ike_me.c). When a client also has an ordinary tunnel
+to the server with the same identities, both IKE_SAs share a peer config
+and uniqueness (unique = replace) makes one replace the other. Mark IKE_SAs
+that asked for mediation and, as responder, match them only with
+mediation = yes connections, and all others only with the rest.
+---
+--- a/src/libcharon/sa/ike_sa.h
++++ b/src/libcharon/sa/ike_sa.h
+@@ -271,6 +271,11 @@
+ 	COND_OCSP_REQUEST = (1<<15),
+ 
+ 	/**
++	 * The peer asked for mediation (ME_MEDIATION in IKE_SA_INIT)
++	 */
++	COND_MEDIATION_REQUESTED = (1<<16),
++
++	/**
+ 	 * MSB marker to separate private conditions
+ 	 */
+ 	COND_PRIVATE_MARKER = (1<<31),
+--- a/src/libcharon/sa/ikev2/tasks/ike_auth.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_auth.c
+@@ -436,6 +436,20 @@
+ 				 peer_cfg->get_name(peer_cfg));
+ 			continue;
+ 		}
++#ifdef ME
++		/* a peer that asked for mediation gets a mediation connection, any
++		 * other peer a connection that is not one: otherwise a device's
++		 * mediation IKE_SA and its tunnel to the same server share a config,
++		 * and uniqueness lets one replace the other */
++		if (peer_cfg->is_mediation(peer_cfg) != this->ike_sa->has_condition(
++										this->ike_sa, COND_MEDIATION_REQUESTED))
++		{
++			DBG2(DBG_CFG, "ignore candidate '%s': %s mediation connection",
++				 peer_cfg->get_name(peer_cfg),
++				 peer_cfg->is_mediation(peer_cfg) ? "a" : "not a");
++			continue;
++		}
++#endif /* ME */
+ 		peer_cfg->get_ref(peer_cfg);
+ 		if (!this->peer_cfg)
+ 		{	/* best match */
+--- a/src/libcharon/sa/ikev2/tasks/ike_me.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_me.c
+@@ -594,6 +594,11 @@
+ 			/* FIXME: we should check for SA* and TS* payloads. if there are
+ 			 * any, send NO_ADDITIONAL_SAS back and delete this SA */
+ 			process_payloads(this, message);
++			if (this->mediation)
++			{	/* ike_auth matches this IKE_SA with mediation connections only */
++				this->ike_sa->set_condition(this->ike_sa,
++											COND_MEDIATION_REQUESTED, TRUE);
++			}
+ 			return this->mediation ? NEED_MORE : SUCCESS;
+ 		}
+ 		case IKE_AUTH:

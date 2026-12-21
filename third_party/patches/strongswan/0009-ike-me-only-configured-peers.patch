@@ -1,0 +1,74 @@
+From: pqmesh
+Subject: ike-me: answer a relayed ME_CONNECT only for configured peers
+
+A client answered every ME_CONNECT the mediation server relayed, with its
+endpoints (local and NAT-mapped addresses), and started connectivity checks
+to whatever endpoints the requester claimed, whether or not any connection
+would accept that peer. Answer only when a connection is mediated through
+this mediation connection with the requesting peer, and otherwise reply
+ME_CONNECT_FAILED. pqmesh renders mediated connections only for peers the
+access rules allow.
+---
+--- a/src/libcharon/sa/ikev2/tasks/ike_me.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_me.c
+@@ -398,6 +398,43 @@
+ 	return NEED_MORE;
+ }
+ 
++/**
++ * Whether we have a connection mediated through this IKE_SA's connection with
++ * the peer that wants to be mediated with us
++ */
++static bool have_mediated_cfg(private_ike_me_t *this)
++{
++	enumerator_t *enumerator;
++	peer_cfg_t *mediation, *cfg;
++	identification_t *peer;
++	bool found = FALSE;
++
++	mediation = this->ike_sa->get_peer_cfg(this->ike_sa);
++	if (!mediation)
++	{
++		return FALSE;
++	}
++	enumerator = charon->backends->create_peer_cfg_enumerator(charon->backends,
++							NULL, NULL, this->ike_sa->get_my_id(this->ike_sa),
++							this->peer_id, IKEV2);
++	while (enumerator->enumerate(enumerator, &cfg))
++	{
++		if (!cfg->get_mediated_by(cfg) ||
++			!streq(cfg->get_mediated_by(cfg), mediation->get_name(mediation)))
++		{
++			continue;
++		}
++		peer = cfg->get_peer_id(cfg);
++		if (!peer || peer->equals(peer, this->peer_id))
++		{
++			found = TRUE;
++			break;
++		}
++	}
++	enumerator->destroy(enumerator);
++	return found;
++}
++
+ METHOD(task_t, build_r, status_t,
+ 	private_ike_me_t *this, message_t *message)
+ {
+@@ -432,6 +469,16 @@
+ 						this->connect_id, this->connect_key,
+ 						this->remote_endpoints);
+ 			}
++			else if (!have_mediated_cfg(this))
++			{
++				/* nothing here may connect to this peer: don't answer with our
++				 * endpoints, and don't send it connectivity checks */
++				DBG1(DBG_IKE, "no connection mediated with '%Y', refusing "
++					 "ME_CONNECT", this->peer_id);
++				message->add_notify(message, FALSE, ME_CONNECT_FAILED,
++									chunk_empty);
++				break;
++			}
+ 			else
+ 			{
+ 				/* FIXME: handle result of set_initiator_data

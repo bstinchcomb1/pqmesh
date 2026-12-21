@@ -14,6 +14,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# bash -eo pipefail: a failing lab or scenario is not hidden by `| tee`
+defaults:
+  run:
+    shell: bash
+
 jobs:
   go:
     name: go (fmt, vet, test, cross-compile, vuln)
@@ -100,6 +105,10 @@ jobs:
       - name: operator and failure scenarios (ACLs, removal, crashes, renewal)
         run: sudo lab/scenarios.sh | tee scenarios.txt
         timeout-minutes: 20
+      - name: hole punching (two devices behind separate NATs, via mediation)
+        if: matrix.dataplane == 'libipsec'
+        run: sudo lab/nat.sh run | tee nat.txt
+        timeout-minutes: 10
       - name: single sign-on interop (pysaml2 Shibboleth-style IdP, jwcrypto OIDC)
         if: matrix.dataplane == 'libipsec'
         run: sudo lab/sso-interop.sh | tee sso-interop.txt
@@ -115,7 +124,7 @@ jobs:
           { echo "### throughput: ${{ matrix.dataplane }}"; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: logs
         if: always()
-        run: sudo tar -C /tmp -czf lab-logs.tgz pqmesh-lab || true
+        run: sudo tar -C /tmp -czf lab-logs.tgz pqmesh-lab $(test -d /tmp/pqmesh-nat && echo pqmesh-nat) || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
