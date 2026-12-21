@@ -4,7 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-21
+
+Hole punching (experimental, opt-in), a fix for service-specific rules on Linux with
+kernel IPsec, and release images built in minutes. Upgrade by installing over 0.1.1; the
+known limitations of 0.1.0 still apply, except that devices behind NAT can now reach
+each other with hole punching turned on.
 
 ### Added
 - Hole punching (experimental, opt-in: `PQMESH_MEDIATION=1` or `--mediation` on the

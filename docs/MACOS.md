@@ -60,7 +60,7 @@ pkgconf gperf bison flex gettext`) and Go:
 ```bash
 third_party/build-openssl.sh /opt/pqmesh/openssl /tmp/build
 third_party/build-strongswan.sh /opt/pqmesh/strongswan /opt/pqmesh/openssl /tmp/build
-scripts/build-macos-pkg.sh 0.1.1 dist
+scripts/build-macos-pkg.sh 0.1.2 dist
 ```
 
 CI (`.github/workflows/macos.yml`) does the same on GitHub's Apple silicon runners, then

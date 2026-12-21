@@ -12,7 +12,7 @@ node a stable overlay address and brings tunnels up on demand. Access is governe
 central ACLs. You can **verify** compliance on every node, and on the wire, with one
 command: `pqverify`.
 
-> **Status: v0.1.1**, for Linux, Docker/Kubernetes and Windows (the
+> **Status: v0.1.2**, for Linux, Docker/Kubernetes and Windows (the
 > macOS client builds from source; its download comes later). It works end to end. That includes a simulated
 > Opengear fleet with real ARMv7 binaries, and the included CI runs all of it on every
 > commit. It has **not**
@@ -110,13 +110,13 @@ minutes. In short:
 # control node (a host your devices can reach; open UDP 500/4500 and TCP 7444)
 docker run -d --name pqmesh-control --network host --cap-add NET_ADMIN --device /dev/net/tun \
     -v pqmesh-control:/var/lib/pqmesh-control -e PQMESH_CONTROL_ENDPOINT=<its address> \
-    ghcr.io/bstinchcomb1/pqmesh:0.1.1 control
+    ghcr.io/bstinchcomb1/pqmesh:0.1.2 control
 docker exec pqmesh-control pqmesh-control authkey --create --expires 1h   # prints a token
 
 # any Linux host or appliance
 docker run -d --name pqmesh --network host --cap-add NET_ADMIN --device /dev/net/tun \
     -v pqmesh:/var/lib/pqmesh -e PQMESH_NAME=web-1 -e PQMESH_JOIN_TOKEN='<token>' \
-    ghcr.io/bstinchcomb1/pqmesh:0.1.1
+    ghcr.io/bstinchcomb1/pqmesh:0.1.2
 ```
 
 Tarball and systemd installs, and enrolment without tokens: [docs/INSTALL.md](docs/INSTALL.md).

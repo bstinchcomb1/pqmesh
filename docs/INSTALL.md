@@ -28,7 +28,7 @@ Choose an install method:
 ## Release tarball (Linux)
 
 ```bash
-VER=v0.1.1 ARCH=amd64   # or arm64, armv7
+VER=v0.1.2 ARCH=amd64   # or arm64, armv7
 curl -LO https://github.com/bstinchcomb1/pqmesh/releases/download/$VER/pqmesh-$VER-linux-$ARCH.tar.gz
 curl -LO https://github.com/bstinchcomb1/pqmesh/releases/download/$VER/SHA384SUMS
 sha384sum --ignore-missing -c SHA384SUMS
