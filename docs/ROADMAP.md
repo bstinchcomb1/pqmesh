@@ -51,7 +51,7 @@ on hardware.
 ## M2: NAT traversal and reachability (≈ 6 weeks)
 
 * ~~IKEv2 Mediation Extension with the control node as mediation server, plus endpoint
-  discovery (`POST /v1/endpoints`).~~ Done after 0.1.1 (docs/ARCHITECTURE.md, NAT
+  discovery (`POST /v1/endpoints`).~~ Done in 0.1.2, experimental and opt-in (docs/ARCHITECTURE.md, NAT
   traversal; `lab/nat.sh`).
 * An ESP-in-UDP relay that never decrypts. Treat relay selection like DERP regions.
   Two nodes whose NATs both change the port for each destination ("hard NAT", common

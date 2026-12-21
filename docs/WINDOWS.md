@@ -29,8 +29,8 @@ Quitting the tray app leaves the connection up; the services run without it.
 nothing at all:
 
 ```powershell
-pqmesh-0.1.1-windows-x64-setup.exe /S /JOIN=pqml1....   # silent, with a sign-in link
-pqmesh-0.1.1-windows-x64-setup.exe /JOIN=pqj1....       # a join token
+pqmesh-0.1.2-windows-x64-setup.exe /S /JOIN=pqml1....   # silent, with a sign-in link
+pqmesh-0.1.2-windows-x64-setup.exe /JOIN=pqj1....       # a join token
 ```
 
 or put the token or link in a file `pqmesh-join.txt` next to the installer. A
@@ -93,7 +93,7 @@ On Linux with MinGW-w64 (`gcc-mingw-w64-x86-64`), autotools, Go and NSIS
 (`apt install nsis`):
 
 ```bash
-scripts/build-windows-installer.sh 0.1.1 dist
+scripts/build-windows-installer.sh 0.1.2 dist
 ```
 
 It cross-builds OpenSSL (with the FIPS provider) and strongSwan's `charon-svc`
