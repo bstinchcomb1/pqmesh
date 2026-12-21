@@ -49,6 +49,11 @@ func EnsureOverlay(m *netmap.NetMap) error {
 			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
 		}
 	}
+	if runtime.GOOS == "linux" {
+		if err := ensurePortRoutes(m); err != nil {
+			return err
+		}
+	}
 	// split DNS follows the netmap (and goes away on disconnect, which
 	// passes a netmap without DNS)
 	return ensureDNS(m)

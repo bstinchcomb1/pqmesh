@@ -23,8 +23,13 @@ All notable changes to this project are documented here. The format follows
   `lab/nat.sh` tests it in CI.
 
 ### Fixed
+- Linux with kernel IPsec: a peer reached only through service-specific rules (`acl
+  --port`) could not be reached at all. strongSwan installs no route for a policy that
+  names a port, so connections met the overlay's unreachable route before the IPsec
+  policy. The agent now routes such peers itself; anything the rules do not allow still
+  meets the pair's drop policy. (libipsec, macOS and Windows were not affected.)
 - CI: lab and scenario failures no longer pass unnoticed behind `| tee`
-  (`shell: bash`, with `pipefail`).
+  (`shell: bash`, with `pipefail`). That is how the bug above showed up.
 
 ## [0.1.1] - 2026-12-17
 
