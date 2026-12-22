@@ -4,7 +4,7 @@
 #
 # Hole punching lab: devices behind separate NATs connect directly through
 # the control node's mediation server (strongSwan's IKEv2 Mediation
-# Extension, pqmesh patches 0006-0009), with real agents, netmaps and rules.
+# Extension, pqmesh patches 0006-0011), with real agents, netmaps and rules.
 #
 #   nat-inet   198.51.100.0/24, the "internet":   control 198.51.100.1
 #   nat-ra     home router A (MASQUERADE)  198.51.100.10 <- LAN 10.10.0.0/24: dev-a .2
@@ -12,7 +12,8 @@
 # The routers drop anything unsolicited from the internet, also to
 # themselves, as home routers do.
 #
-# Rules: dev-a <-> dev-b, dev-b <-> dev-c. dev-a and dev-c may not talk.
+# Rules: dev-a <-> dev-b, dev-b <-> dev-c. dev-a and dev-c may not talk until a rule
+# added later lets them; then both dial dev-a <-> dev-b at once.
 #
 #   lab/nat.sh run    build, check, print PASS/FAIL (exit 1 on any FAIL)
 #   lab/nat.sh down
@@ -124,6 +125,13 @@ up() {
 reported() { [ "$(jq -r ".nodes[\"$1\"].mediation // false" "$LAB/state/state.json")" = true ]; }
 med_up() { sw "$1" --list-sas --ike "pqmesh-mediation.control" 2>/dev/null | grep -q ESTABLISHED; }
 ping_from() { in_node "$1" ping -c 1 -W 2 -I "$(ov "$1")" "$2"; }
+n_sas() { sw "$1" --list-sas --ike "pqmesh-$2" 2>/dev/null | grep -c ESTABLISHED; }
+# one IKE_SA between the two, the same one on both sides
+one_sa() {
+  [ "$(n_sas "$1" "$2")" = 1 ] && [ "$(n_sas "$2" "$1")" = 1 ] &&
+    [ "$(sw "$1" --list-sas --ike "pqmesh-$2" | grep -oE '[0-9a-f]{16}_i' | head -1)" = \
+      "$(sw "$2" --list-sas --ike "pqmesh-$1" | grep -oE '[0-9a-f]{16}_i' | head -1)" ]
+}
 
 run() {
   up
@@ -199,6 +207,31 @@ EOF
     fail "dev-a learned dev-c's LAN address"
   else pass "dev-a learned none of dev-c's addresses"; fi
   sw dev-a --unload-conn --name rogue-c >/dev/null 2>&1
+  wait_for 30 med_up dev-a
+
+  # Every rule change reloads the connections on every node. The devices'
+  # registrations with the mediation server must survive that (pqmesh patch
+  # 0010), and the newly allowed pair must connect through both NATs.
+  local closed
+  closed=$(cat "$LAB"/*/charon.log | grep -c "vici closing IKE_SA 'pqmesh-mediation")
+  "$BIN/pqmesh-control" acl --state "$LAB/state" --src dev-a --dst dev-c --rule-name a-c >/dev/null
+  if wait_for 30 ping_from dev-a "$C"; then pass "a new rule dev-a <-> dev-c connects them through both NATs"
+  else fail "dev-a cannot reach dev-c after a rule allowed it"; fi
+  if [ "$(cat "$LAB"/*/charon.log | grep -c "vici closing IKE_SA 'pqmesh-mediation")" = "$closed" ]; then
+    pass "the registrations with the mediation server survived the rule change"
+  else fail "the rule change closed mediation IKE_SAs"; fi
+
+  # Both sides start the tunnel at the same moment: two IKE_SAs, and the
+  # uniqueness policy must settle on one that both sides keep.
+  sw dev-a --terminate --ike pqmesh-dev-b --timeout 10 >/dev/null 2>&1
+  wait_for 10 bash -c "! nsenter -t $(pid_of dev-b) -m -n -- $SW/sbin/swanctl --uri $VICI --list-sas --ike pqmesh-dev-a | grep -q ESTABLISHED"
+  local p1 p2  # not a bare wait: the charons and agents are jobs of this shell too
+  ping_from dev-a "$B" >/dev/null 2>&1 & p1=$!
+  ping_from dev-b "$A" >/dev/null 2>&1 & p2=$!
+  wait "$p1" "$p2"
+  if wait_for 40 one_sa dev-a dev-b && ping_from dev-a "$B" >/dev/null && ping_from dev-b "$A" >/dev/null; then
+    pass "both sides dialling at once: settled on one IKE_SA, traffic both ways"
+  else fail "simultaneous dialling: dev-a has $(n_sas dev-a dev-b), dev-b has $(n_sas dev-b dev-a) IKE_SAs"; fi
 
   local rc=0
   for n in dev-a dev-b control; do

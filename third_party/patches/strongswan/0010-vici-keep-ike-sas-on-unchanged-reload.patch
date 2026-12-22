@@ -1,0 +1,32 @@
+From: pqmesh
+Subject: vici: keep the IKE_SAs of a connection reloaded unchanged
+
+Loading a connection that is already loaded with the same settings
+("updated vici connection") ran clear_start_actions() with an empty list
+of removed child configs and permission to delete IKE_SAs without
+children. Every IKE_SA of a connection that has no CHILD_SAs, such as a
+mediation connection (IKEv2 Mediation Extension), was therefore closed
+whenever the configuration was loaded again, even though nothing changed.
+pqmesh reloads its connections whenever the netmap changes (a rule, a new
+device), which dropped every device's registration with the mediation
+server, on the devices and on the server. Only clear start actions, and
+delete IKE_SAs left without children, when child configs were removed.
+---
+--- a/src/libcharon/plugins/vici/vici_config.c
++++ b/src/libcharon/plugins/vici/vici_config.c
+@@ -2457,8 +2457,13 @@
+ 			array_insert_create(&to_clear, ARRAY_TAIL, child);
+ 		}
+ 	}
+-	/* keep empty IKE_SAs only if we are to initiate any CHILD_SAs */
+-	clear_start_actions(this, to, to_clear, !any_to_initiate);
++	/* keep empty IKE_SAs only if we are to initiate any CHILD_SAs. Only if
++	 * child configs were removed: an unchanged config, or one without
++	 * children such as a mediation connection, keeps its IKE_SAs */
++	if (to_clear)
++	{
++		clear_start_actions(this, to, to_clear, !any_to_initiate);
++	}
+ 	run_start_actions(this, to, to_run);
+ 	array_destroy(to_clear);
+ 	array_destroy(to_run);

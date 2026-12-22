@@ -52,7 +52,9 @@ on hardware.
 
 * ~~IKEv2 Mediation Extension with the control node as mediation server, plus endpoint
   discovery (`POST /v1/endpoints`).~~ Done in 0.1.2, experimental and opt-in (docs/ARCHITECTURE.md, NAT
-  traversal; `lab/nat.sh`).
+  traversal; `lab/nat.sh`). Hardened after 0.1.2: registrations survive netmap changes,
+  refused or failed mediations no longer block a pair, crossed dials settle on one
+  IKE_SA. Before it can be on by default it needs a run on Windows and macOS.
 * An ESP-in-UDP relay that never decrypts. Treat relay selection like DERP regions.
   Two nodes whose NATs both change the port for each destination ("hard NAT", common
   with carrier-grade NAT) can only reach each other through it. Today they each reach

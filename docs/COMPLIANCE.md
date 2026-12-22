@@ -14,7 +14,7 @@ assessor.
 | Symmetric | AES-256 | ENCR_AES_GCM_16, 256-bit, for IKE and ESP; no separate integrity | same | `config`, `live`, `wire` |
 | Hash / PRF | SHA-384 (or SHA-512) | PRF_HMAC_SHA2_384 | same | `config`, `live`, `wire` |
 | Extensions required by the profile | IKE fragmentation, INTERMEDIATE_EXCHANGE_SUPPORTED, SIGNATURE_HASH_ALGORITHMS | `fragmentation=yes`, strongSwan defaults | strongswan.conf | `wire` (notifies in both directions), no IP fragments |
-| Hole punching (Mediation Extension) | Not covered by the profile | Mediation IKE_SAs with the control node use the same IKE proposal and ML-DSA-87 authentication as every tunnel. The connectivity checks carry SHA-384(MID \| ME_CONNECTID \| ME_ENDPOINT \| ME_CONNECTKEY) instead of upstream's SHA-1 (patch 0007). NAT detection (NATD) hashes stay SHA-1, as RFC 7296 fixes them; they protect nothing. | strongSwan patches 0006-0009 | `lab/nat.sh` (pqverify COMPLIANT with mediation) |
+| Hole punching (Mediation Extension) | Not covered by the profile | Mediation IKE_SAs with the control node use the same IKE proposal and ML-DSA-87 authentication as every tunnel. The connectivity checks carry SHA-384(MID \| ME_CONNECTID \| ME_ENDPOINT \| ME_CONNECTKEY) instead of upstream's SHA-1 (patch 0007). NAT detection (NATD) hashes stay SHA-1, as RFC 7296 fixes them; they protect nothing. | strongSwan patches 0006-0011 | `lab/nat.sh` (pqverify COMPLIANT with mediation) |
 | Ephemeral key reuse | Prohibited | strongSwan creates a fresh KE object per exchange | strongSwan | Code review item (M1) |
 | Firmware/software signing | LMS/XMSS (CNSA 2.0) | **Not implemented yet** (release artefacts) | — | Roadmap M4 |
 
