@@ -122,7 +122,10 @@ and no IP forwarding (weak host receive instead).
 
 ## M6: Assurance
 
-* Sign release artefacts with LMS/XMSS (the CNSA 2.0 software-signing requirement), and
-  generate an SBOM.
+* ~~Sign release artefacts~~: from 0.1.2, the release workflow signs `SHA384SUMS` with
+  ML-DSA-87 through the FIPS provider (which CNSA 2.0 approves for signing software) once
+  the release key is set up (docs/RELEASING.md), and every file carries GitHub build
+  provenance. Still to do: an SBOM for the tarballs and packages (the container image
+  has one).
 * A CAVP CVL for the IKEv2 KDF, or an assessor-accepted rationale (COMPLIANCE.md caveat 2).
 * An external pen test, and preparation for CSfC or Common Criteria if required.
