@@ -23,7 +23,7 @@ fips() {
   tar -xzf "$1" -C "$WORK" --wildcards '*/opt/pqmesh/openssl/*'
   OSSL=$(echo "$WORK"/pqmesh-*/opt/pqmesh/openssl)
   [ -x "$OSSL/bin/openssl" ] || die "no OpenSSL in $1"
-  LD_LIBRARY_PATH=$OSSL/lib OPENSSL_CONF=/dev/null "$OSSL/bin/openssl" fipsinstall \
+  CONF=/dev/null ossl fipsinstall \
     -module "$OSSL/lib/ossl-modules/fips.so" -out "$WORK/fipsmodule.cnf" -self_test_onload >/dev/null 2>&1 \
     || die "the FIPS provider's self-tests failed"
   cat >"$WORK/openssl.cnf" <<EOF
@@ -43,7 +43,12 @@ default_properties = fips=yes
 EOF
   ossl list -providers | grep -q "OpenSSL FIPS Provider" || die "the FIPS provider is not active"
 }
-ossl() { LD_LIBRARY_PATH=$OSSL/lib OPENSSL_CONF=$WORK/openssl.cnf "$OSSL/bin/openssl" "$@"; }
+# the binary looks for its libraries and the FIPS module under /opt/pqmesh,
+# which need not exist here
+ossl() {
+  LD_LIBRARY_PATH=$OSSL/lib OPENSSL_MODULES=$OSSL/lib/ossl-modules \
+    OPENSSL_CONF=${CONF:-$WORK/openssl.cnf} "$OSSL/bin/openssl" "$@"
+}
 is_mldsa87() {  # no pipe into head: pipefail would see openssl's SIGPIPE
   local t
   t=$(ossl pkey "$@" -noout -text 2>/dev/null) && [[ $t == "ML-DSA-87 "* ]]
