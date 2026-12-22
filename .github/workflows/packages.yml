@@ -5,10 +5,12 @@ on:
   push:
     branches: [main]
     paths: ['scripts/make-packages.sh', 'scripts/make-dist.sh', 'scripts/install.sh', 'deploy/systemd/**',
-            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', '.github/workflows/packages.yml']
+            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', 'scripts/release-signing.sh',
+            '.github/workflows/packages.yml']
   pull_request:
     paths: ['scripts/make-packages.sh', 'scripts/make-dist.sh', 'scripts/install.sh', 'deploy/systemd/**',
-            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', '.github/workflows/packages.yml']
+            'third_party/**', 'cmd/**', 'internal/**', 'lab/package-install.sh', 'scripts/release-signing.sh',
+            '.github/workflows/packages.yml']
   workflow_dispatch:
 
 permissions:
@@ -36,6 +38,18 @@ jobs:
           sudo apt-get install -yq build-essential autoconf automake libtool pkg-config gperf flex bison rpm
       - run: scripts/make-dist.sh v0.0.0-ci amd64 dist
       - run: scripts/make-packages.sh dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz dist
+      - name: release signing (ML-DSA-87 through this tarball's FIPS provider, a throwaway key)
+        run: |
+          t=$(mktemp -d) && export PQMESH_SIGNING_PUB=$t/pub.pem
+          scripts/release-signing.sh new dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz "$t/key.pem"
+          (cd dist && sha384sum ./*.tar.gz >"$t/SUMS")
+          scripts/release-signing.sh sign dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz "$t/SUMS" "$t/key.pem"
+          scripts/release-signing.sh verify dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz "$t/SUMS"
+          echo tampered >>"$t/SUMS"
+          if scripts/release-signing.sh verify dist/pqmesh-v0.0.0-ci-linux-amd64.tar.gz "$t/SUMS"; then
+            echo "::error::a changed SHA384SUMS verified"; exit 1
+          fi
+          rm -rf "$t"
       - name: install, run, remove (Ubuntu 24.04 .deb, Fedora 41 .rpm)
         run: sudo lab/package-install.sh dist
       - uses: actions/upload-artifact@v7

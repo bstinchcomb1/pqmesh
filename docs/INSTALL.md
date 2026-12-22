@@ -31,7 +31,7 @@ Choose an install method:
 VER=v0.1.2 ARCH=amd64   # or arm64, armv7
 curl -LO https://github.com/bstinchcomb1/pqmesh/releases/download/$VER/pqmesh-$VER-linux-$ARCH.tar.gz
 curl -LO https://github.com/bstinchcomb1/pqmesh/releases/download/$VER/SHA384SUMS
-sha384sum --ignore-missing -c SHA384SUMS
+sha384sum --ignore-missing -c SHA384SUMS   # then check SHA384SUMS itself: Verifying downloads
 tar xzf pqmesh-$VER-linux-$ARCH.tar.gz && cd pqmesh-$VER-linux-$ARCH
 sudo ./install.sh                         # node, userspace data plane (default)
 sudo ./install.sh --dataplane kernel      # node, kernel XFRM data plane (FIPS kernels only)
@@ -106,6 +106,28 @@ pqverify
 
 Extra agent flags, such as `--auto-endpoints`, go in `/etc/pqmesh/pqmeshd.env` as
 `PQMESHD_ARGS="--auto-endpoints"`.
+
+## Verifying downloads
+
+`SHA384SUMS` lists the SHA-384 hash of every file in a release. Check your download
+against it, then check `SHA384SUMS` itself, in either or both of two ways:
+
+```bash
+sha384sum --ignore-missing -c SHA384SUMS        # Windows: Get-FileHash -Algorithm SHA384 <file>
+
+# 1. The project's ML-DSA-87 (FIPS 204) signature, made through the OpenSSL FIPS
+#    provider. Needs OpenSSL 3.5 or newer (or the one in any pqmesh tarball).
+curl -LO https://github.com/bstinchcomb1/pqmesh/releases/download/$VER/SHA384SUMS.sig
+curl -LO https://raw.githubusercontent.com/bstinchcomb1/pqmesh/main/release/signing-key.pub
+openssl pkeyutl -verify -rawin -pubin -inkey signing-key.pub -in SHA384SUMS -sigfile SHA384SUMS.sig
+
+# 2. GitHub's build provenance: the files were built by this repository's release
+#    workflow from the tagged commit (Sigstore; needs the GitHub CLI).
+gh attestation verify pqmesh-$VER-linux-$ARCH.tar.gz --repo bstinchcomb1/pqmesh
+```
+
+Provenance covers releases from 0.1.2 on. A release without `SHA384SUMS.sig` was published
+before the project's signing key existed.
 
 ## Container image
 

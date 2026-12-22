@@ -28,6 +28,12 @@ each other with hole punching turned on.
   devices whose NATs both change the port for every destination (no relay yet).
   `lab/nat.sh` tests it in CI.
 
+- Release downloads can be checked two more ways (INSTALL.md, Verifying downloads):
+  GitHub build provenance for every file (`gh attestation verify`), and an ML-DSA-87
+  signature on `SHA384SUMS` (`SHA384SUMS.sig`, made through the FIPS provider; the
+  public key is `release/signing-key.pub`) once the project's signing key is set up
+  (RELEASING.md).
+
 ### Changed
 - Release container images are built from the cross-compiled release tarballs
   (Dockerfile `TOOLCHAIN=prebuilt`): minutes, where building OpenSSL and strongSwan for
