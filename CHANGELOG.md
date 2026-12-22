@@ -4,28 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
-
-### Fixed
-
-- Hole punching: a rule change or a new device no longer drops every device's
-  registration with the mediation server. strongSwan closed the IKE_SAs of a
-  connection without CHILD_SAs, such as a mediation connection, whenever its
-  unchanged configuration was loaded again, and pqmesh reloads connections whenever the
-  netmap changes (strongSwan patch 0010).
-- Hole punching: a peer that once refused, or was offline, could not be reached again
-  until charon restarted; later attempts waited forever behind the first one. They now
-  give up after 20 seconds and the next attempt starts afresh (strongSwan patch 0011).
-- Two devices that dial each other at the same moment no longer keep two IKE_SAs. When
-  strongSwan's uniqueness check misses crossed IKE_AUTH exchanges, the device with the
-  larger name closes the IKE_SA it started, after 20 seconds, so both sides keep the
-  same one. This affects any pair, with hole punching or without; Windows, which
-  dials its tunnels instead of using trap policies, met it most.
-
-## [0.1.2] - 2026-12-21
+## [0.1.2] - 2026-12-22
 
 Hole punching (experimental, opt-in), a fix for service-specific rules on Linux with
-kernel IPsec, and release images built in minutes. Upgrade by installing over 0.1.1; the
+kernel IPsec, one IKE_SA per pair when both sides dial at once, and release images built
+in minutes. Upgrade by installing over 0.1.1; the
 known limitations of 0.1.0 still apply, except that devices behind NAT can now reach
 each other with hole punching turned on.
 
@@ -40,8 +23,8 @@ each other with hole punching turned on.
   device's mediation IKE_SA from replacing its own tunnel with the control node, and to
   answer a relayed request only from a peer the rules allow (nobody else learns a
   device's addresses). A pair with a public side is still dialled directly. It is off by
-  default until it holds up under rapid rule changes and restarts as well as the rest of
-  the mesh does (CI's operator scenarios). Still unreachable to each other: two
+  default until it has run on Windows and macOS as well as in the Linux labs. Still
+  unreachable to each other: two
   devices whose NATs both change the port for every destination (no relay yet).
   `lab/nat.sh` tests it in CI.
 
@@ -58,8 +41,21 @@ each other with hole punching turned on.
   names a port, so connections met the overlay's unreachable route before the IPsec
   policy. The agent now routes such peers itself; anything the rules do not allow still
   meets the pair's drop policy. (libipsec, macOS and Windows were not affected.)
+- Hole punching: a rule change or a new device no longer drops every device's
+  registration with the mediation server. strongSwan closed the IKE_SAs of a
+  connection without CHILD_SAs, such as a mediation connection, whenever its
+  unchanged configuration was loaded again, and pqmesh reloads connections whenever the
+  netmap changes (strongSwan patch 0010).
+- Hole punching: a peer that once refused, or was offline, could not be reached again
+  until charon restarted; later attempts waited forever behind the first one. They now
+  give up after 20 seconds and the next attempt starts afresh (strongSwan patch 0011).
+- Two devices that dial each other at the same moment no longer keep two IKE_SAs. When
+  strongSwan's uniqueness check misses crossed IKE_AUTH exchanges, the device with the
+  larger name closes the IKE_SA it started, after 20 seconds, so both sides keep the
+  same one. This affects any pair, with hole punching or without; Windows, which
+  dials its tunnels instead of using trap policies, met it most.
 - CI: lab and scenario failures no longer pass unnoticed behind `| tee`
-  (`shell: bash`, with `pipefail`). That is how the bug above showed up.
+  (`shell: bash`, with `pipefail`). That is how the kernel IPsec bug above showed up.
 
 ## [0.1.1] - 2026-12-17
 
