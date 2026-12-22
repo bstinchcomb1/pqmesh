@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Hole punching: a rule change or a new device no longer drops every device's
+  registration with the mediation server. strongSwan closed the IKE_SAs of a
+  connection without CHILD_SAs, such as a mediation connection, whenever its
+  unchanged configuration was loaded again, and pqmesh reloads connections whenever the
+  netmap changes (strongSwan patch 0010).
+- Hole punching: a peer that once refused, or was offline, could not be reached again
+  until charon restarted; later attempts waited forever behind the first one. They now
+  give up after 20 seconds and the next attempt starts afresh (strongSwan patch 0011).
+- Two devices that dial each other at the same moment no longer keep two IKE_SAs. When
+  strongSwan's uniqueness check misses crossed IKE_AUTH exchanges, the device with the
+  larger name closes the IKE_SA it started, after 20 seconds, so both sides keep the
+  same one. This affects any pair, with hole punching or without; Windows, which
+  dials its tunnels instead of using trap policies, met it most.
+
 ## [0.1.2] - 2026-12-21
 
 Hole punching (experimental, opt-in), a fix for service-specific rules on Linux with

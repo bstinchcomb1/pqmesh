@@ -1,0 +1,147 @@
+From: pqmesh
+Subject: connect-manager: give up on mediated connections left waiting
+
+A mediated connection waits, queued in the connect manager, until the
+connectivity checks with its peer succeed. Nothing removed it when they
+never did: the peer refused (the mediation server does not relay a
+responder's ME_CONNECT_FAILED), was not online and no callback came, or
+no check succeeded. Every later attempt with that peer was then queued
+behind it ("mediation with the same peer is already in progress, queued")
+until charon restarted, so the peer could not be reached again. Give up
+on waiting connections after 20 seconds and destroy their IKE_SAs, which
+also clears the pending acquires of trap policies, so that the next
+attempt starts afresh.
+---
+--- a/src/libcharon/sa/ikev2/connect_manager.c
++++ b/src/libcharon/sa/ikev2/connect_manager.c
+@@ -43,6 +43,10 @@
+  * the first check has succeeded */
+ #define ME_WAIT_TO_FINISH 1000 /* ms */
+ 
++/* time after which mediated connections still waiting for their peer are
++ * given up: the peer refused, never came online or no check succeeded */
++#define ME_INITIATED_TIMEOUT 20 /* s */
++
+ typedef struct private_connect_manager_t private_connect_manager_t;
+ 
+ /**
+@@ -70,6 +74,11 @@
+ 	 linked_list_t *initiated;
+ 
+ 	 /**
++	  * Number of the last initiated mediated connection
++	  */
++	 u_int seq;
++
++	 /**
+ 	  * Linked list with checklists (hash table with connect ID as key would
+ 	  * be better).
+ 	  */
+@@ -275,6 +284,9 @@
+ 
+ 	/** list of mediated sas */
+ 	linked_list_t *mediated;
++
++	/** distinguishes this initiation from later ones with the same peers */
++	u_int seq;
+ };
+ 
+ /**
+@@ -490,6 +502,86 @@
+ 	enumerator->destroy(enumerator);
+ }
+ 
++/**
++ * Data for giving up on a waiting mediated connection
++ */
++typedef struct {
++	private_connect_manager_t *connect_manager;
++	identification_t *id;
++	identification_t *peer_id;
++	u_int seq;
++} initiated_timeout_t;
++
++static void initiated_timeout_destroy(initiated_timeout_t *data)
++{
++	data->id->destroy(data->id);
++	data->peer_id->destroy(data->peer_id);
++	free(data);
++}
++
++/**
++ * Gives up on mediated connections still waiting for their peer. The peer
++ * may have refused (the mediation server does not relay ME_CONNECT_FAILED),
++ * never come online, or no connectivity check may have succeeded. Until the
++ * waiting connections are gone every further attempt with that peer is
++ * queued behind them, so the peer could never be reached again.
++ */
++static job_requeue_t initiated_timeout(initiated_timeout_t *data)
++{
++	private_connect_manager_t *this = data->connect_manager;
++	initiated_t *initiated;
++	ike_sa_id_t *waiting;
++	ike_sa_t *ike_sa;
++
++	this->mutex->lock(this->mutex);
++	if (!get_initiated_by_ids(this, data->id, data->peer_id, &initiated) ||
++		initiated->seq != data->seq)
++	{
++		this->mutex->unlock(this->mutex);
++		return JOB_REQUEUE_NONE;
++	}
++	remove_initiated(this, initiated);
++	this->mutex->unlock(this->mutex);
++
++	DBG1(DBG_IKE, "mediated connection with '%Y' timed out", data->peer_id);
++	while (initiated->mediated->remove_first(initiated->mediated,
++											 (void**)&waiting) == SUCCESS)
++	{
++		ike_sa = charon->ike_sa_manager->checkout(charon->ike_sa_manager,
++												  waiting);
++		if (ike_sa)
++		{
++			charon->ike_sa_manager->checkin_and_destroy(charon->ike_sa_manager,
++														ike_sa);
++		}
++		waiting->destroy(waiting);
++	}
++	initiated_destroy(initiated);
++	return JOB_REQUEUE_NONE;
++}
++
++/**
++ * Schedules giving up on a waiting mediated connection
++ */
++static void schedule_initiated_timeout(private_connect_manager_t *this,
++									   initiated_t *initiated)
++{
++	initiated_timeout_t *data;
++	callback_job_t *job;
++
++	INIT(data,
++		.connect_manager = this,
++		.id = initiated->id->clone(initiated->id),
++		.peer_id = initiated->peer_id->clone(initiated->peer_id),
++		.seq = initiated->seq,
++	);
++	job = callback_job_create((callback_job_cb_t)initiated_timeout, data,
++							  (callback_job_cleanup_t)initiated_timeout_destroy,
++							  NULL);
++	lib->scheduler->schedule_job(lib->scheduler, (job_t*)job,
++								 ME_INITIATED_TIMEOUT);
++}
++
+ CALLBACK(match_checklist_by_id, bool,
+ 	check_list_t *current, va_list args)
+ {
+@@ -1463,8 +1555,10 @@
+ 		DBG2(DBG_IKE, "registered waiting mediated connection with '%Y'",
+ 			 peer_id);
+ 		initiated = initiated_create(id, peer_id);
++		initiated->seq = ++this->seq;
+ 		this->initiated->insert_last(this->initiated, initiated);
+ 		already_there = FALSE;
++		schedule_initiated_timeout(this, initiated);
+ 	}
+ 
+ 	if (!initiated->mediated->find_first(initiated->mediated, id_matches,

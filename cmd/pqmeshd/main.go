@@ -542,7 +542,7 @@ func healLoop(ctx context.Context, d *daemon, every time.Duration, antispoof str
 		}
 		return true
 	}
-	for first := true; ; first = false {
+	for pass, first := 0, true; ; pass, first = pass+1, false {
 		if !first { // the first pass runs at once: anti-spoof rule, kept-up tunnels
 			select {
 			case <-ctx.Done():
@@ -562,6 +562,11 @@ func healLoop(ctx context.Context, d *daemon, every time.Duration, antispoof str
 		}
 		if started, err := a.EnsureUp(m); !failed("keep-up", err) && len(started) > 0 {
 			log.Info("dialling always-on tunnels", "conns", started)
+		}
+		if pass%5 == 0 { // dupSettle is 20 s; about every 10 s is plenty
+			if closed, err := a.DropDuplicates(m); !failed("duplicate tunnels", err) && len(closed) > 0 {
+				log.Info("closed duplicate IKE_SAs (both sides dialled at once)", "closed", closed)
+			}
 		}
 		failed("overlay address/routes", agent.EnsureOverlay(m))
 		if changed, err := agent.EnsureRouter(m); !failed("subnet router", err) && changed {

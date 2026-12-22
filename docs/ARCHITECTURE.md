@@ -180,7 +180,11 @@ interop on hosts that support both.
   IKE_SA gets the control node's mediation connection, so it does not replace the device's
   own tunnel; 0009: a device answers a relayed request only from a peer it has a mediated
   connection with, which exists only where the rules allow, so nobody else learns its
-  addresses). It fails when both NATs change the port for each new destination
+  addresses; 0010: reloading an unchanged connection keeps its IKE_SAs, so the
+  registrations survive every netmap change; 0011: a mediated connection the peer never
+  answers gives up after 20 s instead of blocking every later attempt). When both sides
+  dial at once and strongSwan keeps both IKE_SAs, the agent with the larger name closes
+  the one it started (`agent.DropDuplicates`). It fails when both NATs change the port for each new destination
   ("hard NAT"), which needs the relay below. `lab/nat.sh` tests it.
 * **M2**: relay fallback, where a relay forwards ESP-in-UDP without decrypting it (like
   DERP). Hub relaying that re-encrypts is explicitly rejected: it would expose plaintext
